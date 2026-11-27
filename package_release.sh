@@ -104,7 +104,7 @@ for platform_dir in "${PLATFORM_DIRS[@]}"; do
         python3 - "$platform" "${bundle_dir}/catalog.db" <<'PY'
 import sqlite3, sys
 platform, path = sys.argv[1], sys.argv[2]
-conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+conn = sqlite3.connect(f"file:{path}?mode=ro&immutable=1", uri=True)
 row = conn.execute("SELECT catalog_version, schema_version, built_at, "
                    "ddobuilder_commit FROM catalog_meta WHERE id = 1").fetchone()
 conn.close()
@@ -126,13 +126,31 @@ for platform_dir in "${PLATFORM_DIRS[@]}"; do
     fi
 
     case "$platform" in
-        darwin-*|windows-*)
+        darwin-*)
             archive="${OUTDIR}/${platform}.zip"
+            rm -f "$archive"
+            app_bundles=("$platform_dir"/*.app)
+            zip_files=("$platform_dir"/*.zip)
+            if [ -d "${app_bundles[0]:-}" ] && command -v ditto >/dev/null 2>&1; then
+                echo "-> ${platform}/ ($(basename "${app_bundles[0]}")) -> $(basename "$archive") (ditto)"
+                ditto -c -k --sequesterRsrc --keepParent "${app_bundles[0]}" "$archive"
+            elif [ -f "${zip_files[0]:-}" ]; then
+                echo "-> ${platform}/ ($(basename "${zip_files[0]}")) -> $(basename "$archive") (copy prebuilt zip)"
+                cp "${zip_files[0]}" "$archive"
+            else
+                echo "-> ${platform}/ (${contents[*]}) -> $(basename "$archive") (zip -y)"
+                (cd "$platform_dir" && zip -yqr "../../${archive}" . -x '*.zip')
+            fi
+            ;;
+        windows-*)
+            archive="${OUTDIR}/${platform}.zip"
+            rm -f "$archive"
             echo "-> ${platform}/ (${contents[*]}) -> $(basename "$archive") (zip)"
-            (cd "$platform_dir" && zip -qr "../../${archive}" .)
+            (cd "$platform_dir" && zip -qr "../../${archive}" . -x '*.zip')
             ;;
         *)
             archive="${OUTDIR}/${platform}.tar.gz"
+            rm -f "$archive"
             echo "-> ${platform}/ (${contents[*]}) -> $(basename "$archive") (tar.gz)"
             (cd "$platform_dir" && tar -czf "../../${archive}" .)
             ;;

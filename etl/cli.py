@@ -139,7 +139,7 @@ def _read_existing_catalog_meta(out_path: Path):
         return None
     import sqlite3
     try:
-        conn = sqlite3.connect(f"file:{out_path}?mode=ro", uri=True)
+        conn = sqlite3.connect(f"file:{out_path}?mode=ro&immutable=1", uri=True)
         try:
             row = conn.execute(
                 "SELECT catalog_version, content_hash FROM catalog_meta WHERE id = 1"

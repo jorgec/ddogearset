@@ -120,7 +120,7 @@ func TestAcceptSuggestionPromotesEveryPart(t *testing.T) {
 		t.Errorf("%d equipped slots after accepting, want 1", n)
 	}
 
-	augments := loaded.Config["pre_filled_augments"].(map[string]map[string]string)
+	augments := loaded.Config["pre_filled_augments"].(map[string]map[string]interface{})
 	if augments["Helmet"]["Yellow"] != "Topaz of Transmuted Power" {
 		t.Errorf("augments did not come across: %v", augments)
 	}

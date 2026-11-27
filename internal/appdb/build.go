@@ -105,12 +105,22 @@ func saveBuildAs(db *sql.DB, catalog Catalog, config map[string]interface{},
 	}
 	defer tx.Rollback() //nolint:errcheck // no-op after a successful Commit
 
-	// ON DELETE CASCADE takes every child row with it, so this one statement
-	// clears priorities, packs, caster options, all three gearset tables and
-	// the orphan report in one go. Inside the transaction, so nothing is gone
-	// unless the replacement lands.
-	if _, err := tx.Exec("DELETE FROM build WHERE uuid = ?", buildUUID); err != nil {
-		return out, fmt.Errorf("clearing the previous version of this build: %w", err)
+	// Clear only the build's configuration & gearset child tables inside the
+	// transaction, leaving `build` (and its `run` history) intact — deleting
+	// the `build` row directly would cascade-wipe every `run` row.
+	for _, table := range []string{
+		"build_priority",
+		"build_excluded_pack",
+		"build_caster_option",
+		"build_checklist_owned",
+		"gearset_slot",
+		"gearset_augment",
+		"gearset_filigree",
+		"orphan_reference",
+	} {
+		if _, err := tx.Exec("DELETE FROM "+table+" WHERE build_uuid = ?", buildUUID); err != nil {
+			return out, fmt.Errorf("clearing %s for previous build: %w", table, err)
+		}
 	}
 
 	saved := savedGearset{
@@ -187,25 +197,34 @@ type LoadedBuild struct {
 	// exists to make visible when run history lands in Phase 6.
 }
 
-// LoadBuild reads one build back out.
+// LoadBuild reads one build back out using stored tombstone names.
 func LoadBuild(db *sql.DB, buildUUID string) (LoadedBuild, error) {
+	return LoadBuildWithCatalog(db, nil, buildUUID)
+}
+
+// LoadBuildWithCatalog reads one build back out, resolving stored entity UUIDs
+// against `catalog` (when non-nil) so upstream renames heal automatically and
+// removed items surface as orphans.
+func LoadBuildWithCatalog(db *sql.DB, catalog CatalogNames, buildUUID string) (LoadedBuild, error) {
 	out := LoadedBuild{UUID: buildUUID, Config: map[string]interface{}{}}
 
 	var name, buildType string
-	var weaponStyle, offhandStyle, weaponDamageType, armorRestriction, reservedSlot sql.NullString
+	var weaponStyle, offhandStyle, weaponDamageType, armorRestriction, reservedSlot, gearPref sql.NullString
 	var maxLevel, minorSlots, raidLimit, maxSearchTime int
-	var swashbuckling, runearm, isDino, excludeGomf, casterRestrict int
+	var swashbuckling, runearm, isDino, excludeGomf, casterRestrict, maxColorless int
 	err := db.QueryRow(`
 		SELECT name, build_type, weapon_style, offhand_style, weapon_damage_type,
 		       armor_restriction, reserved_minor_artifact_slot, max_level,
 		       minor_artifact_filigree_slots, raid_item_limit,
 		       COALESCE(max_search_time, 0), swashbuckling, runearm_use,
 		       is_dino_artifact, exclude_gem_of_many_facets,
-		       caster_restrict_weapon_families
+		       caster_restrict_weapon_families,
+		       maximize_colorless_first, gear_preference
 		  FROM build WHERE uuid = ?`, buildUUID).Scan(
 		&name, &buildType, &weaponStyle, &offhandStyle, &weaponDamageType,
 		&armorRestriction, &reservedSlot, &maxLevel, &minorSlots, &raidLimit,
-		&maxSearchTime, &swashbuckling, &runearm, &isDino, &excludeGomf, &casterRestrict)
+		&maxSearchTime, &swashbuckling, &runearm, &isDino, &excludeGomf,
+		&casterRestrict, &maxColorless, &gearPref)
 	if err == sql.ErrNoRows {
 		return out, fmt.Errorf("no build with id %s", buildUUID)
 	}
@@ -229,6 +248,12 @@ func LoadBuild(db *sql.DB, buildUUID string) (LoadedBuild, error) {
 	cfg["is_dino_artifact"] = isDino != 0
 	cfg["exclude_gem_of_many_facets"] = excludeGomf != 0
 	cfg["caster_restrict_weapon_families"] = casterRestrict != 0
+	cfg["maximize_colorless_first"] = maxColorless != 0
+	pref := strings.TrimSpace(gearPref.String)
+	if pref == "" {
+		pref = "balanced"
+	}
+	cfg["gear_preference"] = pref
 	if weaponDamageType.Valid && weaponDamageType.String != "" {
 		cfg["weapon_damage_type"] = weaponDamageType.String
 	}
@@ -260,15 +285,68 @@ func LoadBuild(db *sql.DB, buildUUID string) (LoadedBuild, error) {
 		cfg[pair.key] = values
 	}
 
-	if err := loadGearsetOrigin(db, buildUUID, OriginEquipped, cfg); err != nil {
+	checklist, err := loadChecklistOwned(db, buildUUID)
+	if err != nil {
+		return out, err
+	}
+	if len(checklist) > 0 {
+		cfg["checklist_owned"] = checklist
+	}
+
+	dynOrphans, err := loadGearsetOrigin(db, catalog, buildUUID, OriginEquipped, cfg)
+	if err != nil {
 		return out, err
 	}
 	orphans, err := loadOrphans(db, buildUUID)
 	if err != nil {
 		return out, err
 	}
-	out.Orphans = orphans
+	out.Orphans = mergeOrphans(orphans, dynOrphans)
 	return out, nil
+}
+
+func loadChecklistOwned(db *sql.DB, buildUUID string) (map[string]bool, error) {
+	rows, err := db.Query(
+		"SELECT item_name, owned FROM build_checklist_owned WHERE build_uuid = ? ORDER BY item_name",
+		buildUUID)
+	if err != nil {
+		return nil, fmt.Errorf("reading checklist_owned: %w", err)
+	}
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var itemName string
+		var owned int
+		if err := rows.Scan(&itemName, &owned); err != nil {
+			return nil, fmt.Errorf("reading checklist_owned row: %w", err)
+		}
+		out[itemName] = owned != 0
+	}
+	return out, rows.Err()
+}
+
+func mergeOrphans(persisted, dynamic []Orphan) []Orphan {
+	if len(dynamic) == 0 {
+		return persisted
+	}
+	type key struct{ kind, slot, name string }
+	seen := make(map[key]bool, len(persisted)+len(dynamic))
+	out := make([]Orphan, 0, len(persisted)+len(dynamic))
+	for _, o := range persisted {
+		k := key{o.Kind, o.Slot, o.Name}
+		if !seen[k] {
+			seen[k] = true
+			out = append(out, o)
+		}
+	}
+	for _, o := range dynamic {
+		k := key{o.Kind, o.Slot, o.Name}
+		if !seen[k] {
+			seen[k] = true
+			out = append(out, o)
+		}
+	}
+	return out
 }
 
 func loadPriorities(db *sql.DB, buildUUID string) ([]map[string]interface{}, error) {
@@ -322,68 +400,121 @@ func loadStrings(db *sql.DB, query string, args ...interface{}) ([]string, error
 // this two-node split exists to make impossible (schema §5.4). The parameter
 // exists so the suggestion can be READ (to show it, or to hand it to a
 // recalculation), never so a caller can load one as if it were the other.
-func loadGearsetOrigin(db *sql.DB, buildUUID, origin string, cfg map[string]interface{}) error {
+func loadGearsetOrigin(db *sql.DB, catalog CatalogNames, buildUUID, origin string, cfg map[string]interface{}) ([]Orphan, error) {
+	var dynOrphans []Orphan
+
 	equipped := map[string]string{}
 	rows, err := db.Query(
-		"SELECT slot, item_name FROM gearset_slot WHERE build_uuid = ? AND origin = ?",
+		"SELECT slot, item_uuid, item_name FROM gearset_slot WHERE build_uuid = ? AND origin = ? ORDER BY slot",
 		buildUUID, origin)
 	if err != nil {
-		return fmt.Errorf("reading gearset slots: %w", err)
+		return nil, fmt.Errorf("reading gearset slots: %w", err)
 	}
 	for rows.Next() {
-		var slot, name string
-		if err := rows.Scan(&slot, &name); err != nil {
+		var slot, itemUUID, name string
+		if err := rows.Scan(&slot, &itemUUID, &name); err != nil {
 			rows.Close()
-			return err
+			return nil, err
+		}
+		if catalog != nil {
+			currentName, ok := catalog.ItemName(itemUUID)
+			if !ok {
+				dynOrphans = append(dynOrphans, Orphan{
+					Kind:   "item",
+					Slot:   slot,
+					Name:   name,
+					Detail: fmt.Sprintf("%s is no longer in the catalog", name),
+				})
+				continue
+			}
+			name = currentName
 		}
 		equipped[slot] = name
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
-		return err
+		return nil, err
 	}
 	cfg["pre_equipped"] = equipped
 
-	augments := map[string]map[string]string{}
-	rows, err = db.Query(`SELECT slot, colour, augment_name FROM gearset_augment
-		WHERE build_uuid = ? AND origin = ?`, buildUUID, origin)
+	grouped := map[string]map[string][]string{}
+	rows, err = db.Query(`SELECT slot, colour, augment_uuid, augment_name FROM gearset_augment
+		WHERE build_uuid = ? AND origin = ? ORDER BY slot, colour, position`, buildUUID, origin)
 	if err != nil {
-		return fmt.Errorf("reading gearset augments: %w", err)
+		return nil, fmt.Errorf("reading gearset augments: %w", err)
 	}
 	for rows.Next() {
-		var slot, colour, name string
-		if err := rows.Scan(&slot, &colour, &name); err != nil {
+		var slot, colour, augUUID, name string
+		if err := rows.Scan(&slot, &colour, &augUUID, &name); err != nil {
 			rows.Close()
-			return err
+			return nil, err
 		}
-		setNested(augments, slot, colour, name)
+		if catalog != nil {
+			currentName, ok := catalog.AugmentName(augUUID)
+			if !ok {
+				dynOrphans = append(dynOrphans, Orphan{
+					Kind:   "augment",
+					Slot:   slot,
+					Name:   name,
+					Detail: fmt.Sprintf("%s is no longer in the catalog", name),
+				})
+				continue
+			}
+			name = currentName
+		}
+		appendNested(grouped, slot, colour, name)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
-		return err
+		return nil, err
+	}
+	augments := map[string]map[string]interface{}{}
+	for _, slot := range sortedKeys(grouped) {
+		augments[slot] = map[string]interface{}{}
+		for _, colour := range sortedKeys(grouped[slot]) {
+			names := grouped[slot][colour]
+			if len(names) == 1 {
+				augments[slot][colour] = names[0]
+			} else if len(names) > 1 {
+				augments[slot][colour] = names
+			}
+		}
 	}
 	cfg["pre_filled_augments"] = augments
 
 	filigrees := map[string][]string{"weapon": {}, "artifact": {}}
-	rows, err = db.Query(`SELECT bucket, filigree_name FROM gearset_filigree
+	rows, err = db.Query(`SELECT bucket, filigree_uuid, filigree_name FROM gearset_filigree
 		WHERE build_uuid = ? AND origin = ? ORDER BY bucket, position`, buildUUID, origin)
 	if err != nil {
-		return fmt.Errorf("reading gearset filigrees: %w", err)
+		return nil, fmt.Errorf("reading gearset filigrees: %w", err)
 	}
 	for rows.Next() {
-		var bucket, name string
-		if err := rows.Scan(&bucket, &name); err != nil {
+		var bucket, filUUID, name string
+		if err := rows.Scan(&bucket, &filUUID, &name); err != nil {
 			rows.Close()
-			return err
+			return nil, err
+		}
+		if catalog != nil {
+			currentName, ok := catalog.FiligreeName(filUUID)
+			if !ok {
+				dynOrphans = append(dynOrphans, Orphan{
+					Kind:   "filigree",
+					Slot:   bucket,
+					Name:   name,
+					Detail: fmt.Sprintf("%s is no longer in the catalog", name),
+				})
+				continue
+			}
+			name = currentName
 		}
 		filigrees[bucket] = append(filigrees[bucket], name)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
-		return err
+		return nil, err
 	}
 	cfg["pre_filled_filigrees"] = filigrees
-	return nil
+	return dynOrphans, nil
 }
 
 func loadOrphans(db *sql.DB, buildUUID string) ([]Orphan, error) {

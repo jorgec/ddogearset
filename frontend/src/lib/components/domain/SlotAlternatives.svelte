@@ -9,7 +9,7 @@
   // The Trove owned-items restriction is already applied automatically: spreading
   // $configStore carries owned_item_names into the request, same as every other
   // RunOptimization call in this app.
-  import { configStore, resultStore, showToast } from '$lib/store';
+  import { configStore, resultStore, showToast, hydratedSlots } from '$lib/store';
   import { GetSlotAlternatives } from '../../../../wailsjs/go/main/App';
   import type { main } from '../../../../wailsjs/go/models';
   import { fly, fade } from 'svelte/transition';
@@ -95,6 +95,11 @@
       // redo by hand).
       $resultStore.gearSet[targetSlot] = alt.itemName;
       $configStore.pre_equipped[targetSlot] = alt.itemName;
+      if ($hydratedSlots.has(targetSlot)) {
+          const next = new Set($hydratedSlots);
+          next.delete(targetSlot);
+          $hydratedSlots = next;
+      }
 
       const augMap: Record<string, string> = {};
       for (const a of alt.augments ?? []) augMap[a.color] = a.name;

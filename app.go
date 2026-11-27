@@ -1541,7 +1541,7 @@ func payloadAsMap(payload OptimizationPayload) (map[string]interface{}, error) {
 // nameResolver opens the catalog for the duration of one operation and returns
 // a closer. Names resolve to UUIDs at write time; nothing keeps the catalog
 // open for it.
-func (a *App) nameResolver() (appdb.Catalog, func(), error) {
+func (a *App) nameResolver() (*appdb.SQLCatalog, func(), error) {
 	path := a.catalogDBPath
 	if path == "" {
 		path = catalogPath()

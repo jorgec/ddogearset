@@ -1,6 +1,10 @@
 package appdb
 
-import "testing"
+import (
+	"database/sql"
+	"path/filepath"
+	"testing"
+)
 
 func sampleOutcome() *RunOutcome {
 	return &RunOutcome{
@@ -32,25 +36,30 @@ func succeededRun(buildUUID string) RunRecord {
 		CatalogCommit: "f91af4e6", Seconds: 0.7, Succeeded: true}
 }
 
+func openRawSchema1DB(t *testing.T) (*sql.DB, string) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "app.db")
+	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatalf("opening raw db: %v", err)
+	}
+	if _, err := db.Exec(DDL); err != nil {
+		db.Close()
+		t.Fatalf("creating schema-1 DDL: %v", err)
+	}
+	if _, err := db.Exec(
+		"INSERT INTO app_meta (id, schema_version, created_at, created_by) VALUES (1, 1, '2026-08-11T00:00:00Z', ?)",
+		testAppVersion); err != nil {
+		db.Close()
+		t.Fatalf("stamping schema 1: %v", err)
+	}
+	return db, path
+}
+
 func TestMigrationBringsASchema1FileForward(t *testing.T) {
-	// The first migration this project has ever run. A file created by the
-	// schema-1 build must arrive at exactly where a fresh one does — otherwise
-	// every existing user's app.db diverges from every new one.
-	db, path := openTestDB(t)
-	version, err := SchemaVersionOf(db)
-	if err != nil || version != SchemaVersion {
-		t.Fatalf("fresh database is at schema %d (%v), want %d", version, err, SchemaVersion)
-	}
-	// Simulate an app.db left by the schema-1 build: the run tables did not
-	// exist, and the stamp said 1.
-	for _, table := range []string{"run_warning", "run_active_set", "run_effect", "run_stat", "run"} {
-		if _, err := db.Exec("DROP TABLE " + table); err != nil {
-			t.Fatalf("dropping %s: %v", table, err)
-		}
-	}
-	if _, err := db.Exec("UPDATE app_meta SET schema_version = 1 WHERE id = 1"); err != nil {
-		t.Fatal(err)
-	}
+	// A real schema-1 database created from DDL must migrate cleanly 1 -> 2 -> 3
+	// when opened by the current version.
+	db, path := openRawSchema1DB(t)
 	db.Close()
 
 	migrated, err := Open(path, testAppVersion)
@@ -62,22 +71,29 @@ func TestMigrationBringsASchema1FileForward(t *testing.T) {
 	if v, _ := SchemaVersionOf(migrated); v != SchemaVersion {
 		t.Errorf("after migration: schema %d, want %d", v, SchemaVersion)
 	}
-	if n := count(t, migrated, "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='run'"); n != 1 {
-		t.Error("the migration did not create the run table")
+	for _, table := range []string{"run", "build_checklist_owned"} {
+		if n := count(t, migrated, "SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?", table); n != 1 {
+			t.Errorf("the migration did not create %s", table)
+		}
 	}
 }
 
 func TestMigrationPreservesExistingData(t *testing.T) {
 	// The one thing a migration on a precious file must never do.
-	db, path := openTestDB(t)
-	saved, err := SaveBuild(db, newFakeCatalog(), sampleConfig(), testAppVersion)
-	if err != nil {
-		t.Fatal(err)
+	db, path := openRawSchema1DB(t)
+	if _, err := db.Exec(`INSERT INTO build (uuid, name, created_at, updated_at, app_version, build_type)
+		VALUES ('b1', 'My Caster', '2026-08-11T00:00:00Z', '2026-08-11T00:00:00Z', '0.5.0', 'Caster')`); err != nil {
+		t.Fatalf("inserting schema-1 build: %v", err)
 	}
-	for _, table := range []string{"run_warning", "run_active_set", "run_effect", "run_stat", "run"} {
-		db.Exec("DROP TABLE " + table) //nolint:errcheck
+	if _, err := db.Exec(`INSERT INTO gearset_slot (build_uuid, origin, slot, item_uuid, item_name)
+		VALUES ('b1', 'equipped', 'Helmet', 'item-helm', 'Legendary Lamordian Bowler'),
+		       ('b1', 'equipped', 'Armor', 'item-armor', 'Legendary Downcast Vest')`); err != nil {
+		t.Fatalf("inserting schema-1 slots: %v", err)
 	}
-	db.Exec("UPDATE app_meta SET schema_version = 1 WHERE id = 1") //nolint:errcheck
+	if _, err := db.Exec(`INSERT INTO gearset_augment (build_uuid, origin, slot, colour, augment_uuid, augment_name)
+		VALUES ('b1', 'equipped', 'Armor', 'Yellow', 'aug-topaz', 'Topaz of Transmuted Power')`); err != nil {
+		t.Fatalf("inserting schema-1 augment: %v", err)
+	}
 	db.Close()
 
 	migrated, err := Open(path, testAppVersion)
@@ -86,12 +102,104 @@ func TestMigrationPreservesExistingData(t *testing.T) {
 	}
 	defer migrated.Close()
 
-	loaded, err := LoadBuild(migrated, saved.UUID)
+	loaded, err := LoadBuild(migrated, "b1")
 	if err != nil {
 		t.Fatalf("the build did not survive the migration: %v", err)
 	}
 	if len(loaded.Config["pre_equipped"].(map[string]string)) != 2 {
 		t.Errorf("the gearset did not survive: %v", loaded.Config["pre_equipped"])
+	}
+	augs := loaded.Config["pre_filled_augments"].(map[string]map[string]interface{})
+	if augs["Armor"]["Yellow"] != "Topaz of Transmuted Power" {
+		t.Errorf("augment did not survive migration: %v", augs)
+	}
+}
+
+func TestMigrationBringsASchema2FileForward(t *testing.T) {
+	db, path := openRawSchema1DB(t)
+	if _, err := db.Exec(migrations[0].sql); err != nil {
+		db.Close()
+		t.Fatalf("applying schema-2 DDL: %v", err)
+	}
+	if _, err := db.Exec("UPDATE app_meta SET schema_version = 2 WHERE id = 1"); err != nil {
+		db.Close()
+		t.Fatalf("stamping schema 2: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO build (uuid, name, created_at, updated_at, app_version, build_type)
+		VALUES ('b2', 'Legacy v2 Build', '2026-08-12T00:00:00Z', '2026-08-12T00:00:00Z', '0.5.1', 'Caster')`); err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO gearset_augment (build_uuid, origin, slot, colour, augment_uuid, augment_name)
+		VALUES ('b2', 'equipped', 'Armor', 'Yellow', 'aug-topaz', 'Topaz of Transmuted Power')`); err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO run (uuid, build_uuid, mode, ran_at, app_version, catalog_commit, seconds, succeeded)
+		VALUES ('r1', 'b2', 'recalculate', '2026-08-12T00:00:00Z', '0.5.1', 'abc123', 0.5, 1)`); err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	db.Close()
+
+	migrated, err := Open(path, testAppVersion)
+	if err != nil {
+		t.Fatalf("migrating schema 2 -> 3: %v", err)
+	}
+	defer migrated.Close()
+
+	if v, _ := SchemaVersionOf(migrated); v != SchemaVersion {
+		t.Errorf("schema after migration = %d, want %d", v, SchemaVersion)
+	}
+	loaded, err := LoadBuild(migrated, "b2")
+	if err != nil {
+		t.Fatalf("LoadBuild after migration: %v", err)
+	}
+	if loaded.Config["gear_preference"] != "balanced" {
+		t.Errorf("default gear_preference = %v, want balanced", loaded.Config["gear_preference"])
+	}
+	augs := loaded.Config["pre_filled_augments"].(map[string]map[string]interface{})
+	if augs["Armor"]["Yellow"] != "Topaz of Transmuted Power" {
+		t.Errorf("augment did not survive schema 2 -> 3 migration: %v", augs)
+	}
+	runs, err := ListRuns(migrated, "b2", 0)
+	if err != nil || len(runs) != 1 || runs[0].UUID != "r1" {
+		t.Errorf("runs after migration = %+v (%v)", runs, err)
+	}
+}
+
+func TestSaveBuildPreservesRunHistory(t *testing.T) {
+	db, buildUUID := savedBuild(t)
+	runUUID, err := RecordRun(db, succeededRun(buildUUID), sampleOutcome())
+	if err != nil {
+		t.Fatalf("RecordRun: %v", err)
+	}
+	if _, err := SaveSuggestion(db, newFakeCatalog(), buildUUID, sampleResult()); err != nil {
+		t.Fatalf("SaveSuggestion: %v", err)
+	}
+
+	edited := sampleConfig()
+	edited["max_level"] = 32
+	if _, err := SaveBuild(db, newFakeCatalog(), edited, testAppVersion); err != nil {
+		t.Fatalf("re-saving build: %v", err)
+	}
+
+	// Re-saving must clear the stale suggestion...
+	has, err := HasSuggestion(db, buildUUID)
+	if err != nil || has {
+		t.Fatalf("HasSuggestion after SaveBuild = %v (%v), want false", has, err)
+	}
+	// ...without cascading away the build's run history.
+	runs, err := ListRuns(db, buildUUID, 0)
+	if err != nil || len(runs) != 1 || runs[0].UUID != runUUID {
+		t.Fatalf("run history lost after SaveBuild: runs=%+v err=%v", runs, err)
+	}
+	realized, other, err := RunStats(db, runUUID)
+	if err != nil {
+		t.Fatalf("RunStats after SaveBuild: %v", err)
+	}
+	if realized["Charisma"] != 8.0 || other["Dodge"] != 3.0 {
+		t.Errorf("run stats altered after SaveBuild: realized=%v other=%v", realized, other)
 	}
 }
 

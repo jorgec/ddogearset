@@ -213,7 +213,7 @@ drawerOpen.subscribe((v) => {
 // not manually picked in the editor as unequipped — see docs/ENGINEERING.md
 // "Known Issues" for the destructive-clear bug this fixes.
 export function hydrateConfigFromSlots(
-    config: main.OptimizationPayload,
+    config: Pick<main.OptimizationPayload, 'pre_equipped' | 'pre_filled_augments' | 'pre_filled_filigrees'>,
     slots: Record<string, SlotDetail> | undefined
 ): Pick<main.OptimizationPayload, 'pre_equipped' | 'pre_filled_augments' | 'pre_filled_filigrees'> | null {
     if (!slots) return null;
@@ -311,6 +311,7 @@ export function showToast(
 // chosen by the user). The optimize handler clears only these slots from
 // the payload, preserving the user's manual locks.
 export const hydratedSlots = writable<Set<string>>(new Set());
+export const hydratedFiligreeBuckets = writable<Set<'weapon' | 'artifact'>>(new Set());
 
 // --- Shared picker / alternatives slot (Phase 12) ---------------------------
 // Both GearsetEditor and HarnessBoard open the same item-picker modal and

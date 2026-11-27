@@ -214,3 +214,57 @@ recalculate_vs_oracle:
         variable order. Phase 0 deliberately left this path OUT of
         UNORDERED_PATHS with the note that a reorder would be "a signal worth
         failing on" — it fired, was read, and the path was added.
+
+# ---------------------------------------------------------------------------
+# Post-0.5.1 explained deltas (DDOBuilderV2 2.0.0.87 + intentional rule fixes).
+# ---------------------------------------------------------------------------
+post_0_5_1_explained_deltas:
+  observed: 2026-11-27
+  scope: 8 caster fixtures
+  causes:
+    - id: ddobuilderv2_2_0_0_87_topaz_dc_bump
+      summary: >
+        DDOBuilderV2 2.0.0.87 raised Topaz of Evocation Power and Topaz of
+        Transmuted Power from +6 to +8 Equipment Spell DC (+2.0).
+      affected_fixtures:
+        - Atr_CasterDualCaster_20260810052012
+        - Test_CasterDualCaster_20260809010240
+        - Test_CasterDualCaster_20260810032751
+        - Test_CasterDualCaster_20260810053044
+    - id: universal_spell_power_potency_crediting
+      summary: >
+        Potency / UniversalSpellPower effects now credit elemental spellpower
+        priorities (Legendary Darstil's Gloves +26 Quality, Legendary Eyes of
+        Enlightenment +26 Quality, Lunar Magic (4 Piece) +20 Stacking, The
+        Inevitable Grave (2 Piece) +10 Stacking, Voltaic Experiment (2 Piece) +10
+        Stacking).
+      affected_fixtures:
+        - Atr_CasterDualCaster_20260810052012
+        - Atr_CasterDualCaster_20260810052244
+        - Test_CasterDualCaster_20260809010240
+        - Test_CasterDualCaster_20260810032751
+        - Test_CasterDualCaster_20260810053044
+        - Trickster_1_CasterDualCaster_20260809044425
+        - why_CasterDualCaster_20260809055010
+        - why_CasterDualCaster_20260810024013
+    - id: multi_priority_spell_focus_mastery
+      summary: >
+        normalize_all_stat_names allows SpellFocusMastery buffs (Legendary
+        Argonnessen Eye Band, Legendary Darstil's Gloves, Legendary
+        Gravekeeper's Mystic Cloak) to credit transmutation spelldc alongside
+        illusion spelldc instead of first-match-wins starvation.
+      affected_fixtures:
+        - Atr_CasterDualCaster_20260810052012
+        - Atr_CasterDualCaster_20260810052244
+    - id: dual_set_raid_filigree_membership
+      summary: >
+        Filigrees with multiple <SetBonus> memberships now contribute to all of
+        their sets (activating Unbreakable 2-piece, The Inevitable Grave 2/3-piece,
+        The Serpent 2/3-piece, Voltaic Experiment 2-piece).
+      affected_fixtures:
+        - Atr_CasterDualCaster_20260810052012
+        - Atr_CasterDualCaster_20260810052244
+        - Test_CasterDualCaster_20260809010240
+        - Test_CasterDualCaster_20260810032751
+        - Test_CasterDualCaster_20260810053044
+        - Trickster_1_CasterDualCaster_20260809044425

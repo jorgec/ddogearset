@@ -12,7 +12,7 @@
   //          (`slotDetail`), never from us recomputing stacking rules.
 
   import { createEventDispatcher } from 'svelte';
-  import { configStore, resultStore } from '$lib/store';
+  import { configStore, resultStore, hydratedSlots } from '$lib/store';
   import type { SlotBuff, SlotDetail } from '$lib/store';
   import { fetchItem, fetchSetBonus, fetchAugment } from '$lib/services/itemCatalog';
   import { GetAvailableAugments } from '../../../../wailsjs/go/main/App';
@@ -299,6 +299,11 @@
           bucket[color] = aug.Name;
       }
 
+      if ($hydratedSlots.has(slot)) {
+          const next = new Set($hydratedSlots);
+          next.delete(slot);
+          $hydratedSlots = next;
+      }
       $configStore.pre_filled_augments = { ...$configStore.pre_filled_augments };
       editingAugmentSlotIdx = null;
   }
@@ -313,6 +318,11 @@
           bucket[color] = existing;
       } else if (occ === 0) {
           delete bucket[color];
+      }
+      if ($hydratedSlots.has(slot)) {
+          const next = new Set($hydratedSlots);
+          next.delete(slot);
+          $hydratedSlots = next;
       }
       $configStore.pre_filled_augments = { ...$configStore.pre_filled_augments };
   }

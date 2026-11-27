@@ -123,137 +123,190 @@ def _split_bonus_type_prefix(p_clean):
     return None, p_clean
 
 
-def normalize_stat_name(typ, item, desc, priorities, bonus_type=None):
+ELEMENT_SPELL_TERMS = {
+    'cold': {
+        'power': ['glaciation', 'ice spellpower', 'ice spell power', 'powerofthefrozenstorm', 'power of the frozen storm',
+                  'powerofthecreepingdust', 'power of creeping dust', 'power of the frozen thunderstorm', 'powerofthefrozendepths'],
+        'lore': ['icelore', 'ice lore', 'ice spelllore', 'ice spell lore', 'frozen storm lore',
+                 'creepingdustlore', 'creeping dust lore', 'frozen thunderstorm lore', 'frozendepthslore'],
+    },
+    'fire': {
+        'power': ['combustion', 'fire spellpower', 'power of the firestorm', 'powerofthefirestorm',
+                  'power of the flames of darkness', 'power of the flames of purity'],
+        'lore': ['firelore', 'fire lore', 'firestorm lore', 'purifying flame lore'],
+    },
+    'electric': {
+        'power': ['magnetism', 'electric spellpower', 'electric spell power', 'powerofthefrozenstorm', 'power of the firestorm',
+                  'power of the thunderstorm', 'power of the frozen thunderstorm'],
+        'lore': ['lightninglore', 'lightning lore', 'electriclore', 'frozen storm lore',
+                 'firestorm lore', 'thunderstorm lore', 'frozen thunderstorm lore'],
+    },
+    'acid': {
+        'power': ['corrosion', 'acid spellpower', 'acid spell power', 'powerofthecreepingdust', 'poweroftheblight'],
+        'lore': ['acidlore', 'acid lore', 'earthlore', 'creepingdustlore'],
+    },
+    'sonic': {
+        'power': ['resonance', 'sonic spellpower', 'sonic spell power', 'power of the thunderstorm', 'power of the frozen thunderstorm'],
+        'lore': ['soniclore', 'sonic lore', 'musiclore', 'music lore', 'thunderstorm lore', 'frozen thunderstorm lore'],
+    },
+    'positive': {
+        'power': ['devotion', 'positive spellpower', 'positive spell power', 'power of the silver flame', 'powerofthedarkrestoration'],
+        'lore': ['healinglore', 'healing lore', 'positivelore', 'positive lore', 'silver flame lore'],
+    },
+    'negative': {
+        'power': ['nullification', 'negative spellpower', 'negative spell power', 'powerofthefrozendepths',
+                  'power of the flames of darkness', 'powerofthedarkrestoration', 'power of the moonlit haunt'],
+        'lore': ['voidlore', 'void lore', 'nullificationlore'],
+    },
+    'light': {
+        'power': ['radiance', 'alignment spellpower', 'light/alignment spellpower', 'light spellpower',
+                  'power of the silver flame', 'power of the flames of purity'],
+        'lore': ['radiancelore', 'radiance lore', 'silver flame lore'],
+    },
+    'repair': {
+        'power': ['reconstruction', 'rust spellpower', 'repair spellpower'],
+        'lore': ['repairlore', 'repair lore', 'rustlore'],
+    },
+    'force': {
+        'power': ['impulse', 'force spellpower', 'force spell power'],
+        'lore': ['kineticlore', 'kinetic lore', 'forcelore'],
+    },
+}
+
+UNIVERSAL_POWER_TERMS = [
+    'potency', 'universalspellpower', 'universal spell power', 'universal spellpower',
+    'all spellpower', 'all spell power', 'spellpower all',
+]
+UNIVERSAL_LORE_TERMS = [
+    'universalspelllore', 'universal spell lore', 'universal spell crit',
+    'all spelllore', 'all spell lore', 'spelllore all', 'spell lore weapon',
+]
+UNIVERSAL_CRIT_DMG_TERMS = [
+    'universalspellcriticaldamage', 'universal spell critical damage',
+    'all spellcriticaldamage', 'all spell critical damage', 'spellcriticaldamage all',
+    'all spell critical damage', 'spell critical damage all',
+]
+
+
+def match_terms(p_clean):
+    """(direct, implied) match strings for one priority."""
+    direct = [p_clean, p_clean.replace(' ', '')]
+    implied = []
+    if p_clean == 'prr':
+        direct.extend(['physical resistance', 'physicalresistancerating'])
+    elif p_clean == 'mrr':
+        direct.extend(['magical resistance', 'magicalresistancerating'])
+    elif p_clean == 'hamp' or p_clean == 'healing amp':
+        direct.extend(['healing amplification'])
+
+    if 'spell power' in p_clean or 'spellpower' in p_clean:
+        direct.append(p_clean.replace('spell power', 'spellpower'))
+        ele = p_clean.replace('spell power', '').replace('spellpower', '').strip()
+        if ele in ELEMENT_SPELL_TERMS and 'power' in ELEMENT_SPELL_TERMS[ele]:
+            direct.extend(ELEMENT_SPELL_TERMS[ele]['power'])
+        implied.extend(UNIVERSAL_POWER_TERMS)
+    if 'spell crit chance' in p_clean or 'spell lore' in p_clean or 'spelllore' in p_clean:
+        ele = p_clean.replace('spell crit chance', '').replace('spell lore', '').replace('spelllore', '').strip()
+        direct.append(f"{ele} spelllore")
+        direct.append(f"{ele} spell lore")
+        if ele in ELEMENT_SPELL_TERMS and 'lore' in ELEMENT_SPELL_TERMS[ele]:
+            direct.extend(ELEMENT_SPELL_TERMS[ele]['lore'])
+        implied.extend(UNIVERSAL_LORE_TERMS)
+    if 'spell crit damage' in p_clean or 'spell critical damage' in p_clean or 'spellcriticaldamage' in p_clean:
+        ele = p_clean.replace('spell crit damage', '').replace('spell critical damage', '').replace('spellcriticaldamage', '').strip()
+        direct.append(f"{ele} spellcriticaldamage")
+        direct.append(f"{ele} spell critical damage")
+        implied.extend(UNIVERSAL_CRIT_DMG_TERMS)
+    if 'dc' in p_clean or 'focus' in p_clean:
+        school = p_clean.replace('dc', '').replace('focus', '').replace('spell', '').strip()
+        direct.append(f"{school} spellfocus")
+        direct.append(f"{school} spell focus")
+        implied.append("spell focus mastery")
+        implied.append("spellfocusmastery")
+    return direct, implied
+
+
+def normalize_all_stat_names(typ, item, desc, priorities, bonus_type=None):
+    """All priorities claimed by this buff.
+
+    For combo buffs or universal stats, an item buff can legitimately benefit
+    multiple priorities simultaneously. Direct matches always take precedence
+    over implied matches.
+    """
     typ = (typ or '').lower()
     item = (item or '').lower()
     desc = (desc or '').lower()
     bonus_type = (bonus_type or '').strip().lower()
 
-    # Skills used to be dropped outright here (`if 'skill' in typ/item/desc:
-    # return None`), a blanket simplification carried over from the original
-    # Phase 3 integration. It meant a Spellcraft or Disable Device priority
-    # could never match anything, even though the data is perfectly
-    # structured for it: Type='SkillBonus', Item='<skill name>', with a real
-    # Value1 and BonusType (992 such buffs across 21 skills).
-    #
-    # They cannot simply be un-dropped, though. Alongside per-skill buffs the
-    # corpus carries GROUP buffs typed e.g. "Intelligence Skills - Exceptional
-    # Bonus" or "Alluring Skills Bonus" — bonuses to the skills governed by an
-    # ability, NOT to the ability score. Matching those by plain substring
-    # would let an "Intelligence" ability priority absorb them, which is the
-    # same defect class as the school-save bug below.
-    #
-    # So skills are gated per-priority instead: only a priority that actually
-    # asks for a skill may claim a skill buff. Structural fields only, never
-    # the free-text description, so a buff that merely mentions "skills" in
-    # prose is unaffected.
     is_skill_buff = 'skill' in typ or 'skill' in item
-
-    # A Hireling* buff (HirelingPRR, HirelingMRR, HirelingMeleePower,
-    # HirelingAbilityBonus) buffs YOUR HIRELING, not you. The stat name is a
-    # substring of the character's own stat, so a plain match credits it to
-    # the player: reported from a real gearset, The Cry of Battle's 2-piece
-    # bonus (HirelingPRR +20 / HirelingMRR +20) was counted toward the user's
-    # own PRR and MRR priorities, and the solver duly spent two filigree slots
-    # acquiring +40 of defence that goes to a hireling. Same defect class as
-    # the school-save and ability-skill-group collisions.
     is_hireling_buff = 'hireling' in typ or 'hireling' in item
-
-    # A saving-throw buff — IllusionSave, EnchantmentSave, "Illusion Save" —
-    # is a DEFENSIVE stat: it raises YOUR save against that school and does
-    # nothing for the DC of spells you cast. Because it carries the school's
-    # name, a plain substring match happily credits it to an OFFENSIVE
-    # priority: reported from a real gearset, Legendary Eyes of
-    # Enlightenment's "IllusionSave +11 (Resistance)" was being counted
-    # toward an Illusion DC priority and inflating its realized total.
-    #
-    # Rather than dropping these outright (the skill guard's approach), they
-    # are gated per-priority below, so someone who genuinely wants the
-    # defensive stat can still ask for it by name ("illusion save" /
-    # "illusion resistance"). Keyed on the structural Type/Item fields and
-    # never the free-text description, so a buff that merely mentions "save"
-    # in prose isn't swept in.
     is_save_buff = 'save' in typ or 'save' in item
+    is_lore_buff = 'lore' in typ
+    is_crit_dmg_buff = (
+        'criticaldamage' in typ
+        or 'critical damage' in typ
+        or 'intensity' in typ
+    )
+    is_amp_buff = 'amplification' in typ
+    is_defense_buff = 'resistance' in typ or 'absorption' in typ
+    is_attunement_buff = 'attunement' in typ
 
     combined = f"{item} {typ} {desc}".lower()
 
-    def match_terms(p_clean):
-        """(direct, implied) match strings for one priority.
+    direct_matches = []
+    implied_matches = []
 
-        `direct` are the stat this priority literally names. `implied` are
-        stats it only benefits from indirectly — currently just Spell Focus
-        Mastery, which raises the DC of EVERY school, so any school-DC
-        priority legitimately profits from it.
+    for p in priorities:
+        p_base = re.sub(r'\[\d+\]', '', p).strip()
+        required_bonus, p_clean = _split_bonus_type_prefix(p_base.lower())
+        if required_bonus and required_bonus != bonus_type:
+            continue
+        if p_clean in WEAPON_BASE_STATS:
+            continue
+        if is_save_buff and 'save' not in p_clean and 'resist' not in p_clean:
+            continue
+        if is_skill_buff and not _priority_wants_skill(p_clean):
+            continue
+        if is_hireling_buff and 'hireling' not in p_clean:
+            continue
 
-        The split matters because a buff is attributed to exactly one
-        priority. Before it existed, every "…dc"/"…focus" priority carried
-        the universal Spell-Focus-Mastery terms in the same flat list, so a
-        priority like "evocation spelldc" would swallow every
-        SpellFocusMastery buff purely by being earlier in the user's list —
-        starving an explicit "sacred spell focus mastery" priority to zero
-        sources and reporting it as matching nothing.
-        """
-        direct = [p_clean, p_clean.replace(' ', '')]
-        implied = []
-        if p_clean == 'prr':
-            direct.extend(['physical resistance', 'physicalresistancerating'])
-        elif p_clean == 'mrr':
-            direct.extend(['magical resistance', 'magicalresistancerating'])
-        elif p_clean == 'hamp' or p_clean == 'healing amp':
-            direct.extend(['healing amplification'])
+        wants_spellpower = ('spell power' in p_clean or 'spellpower' in p_clean)
+        wants_lore = (
+            'spell crit chance' in p_clean
+            or 'spell lore' in p_clean
+            or 'spelllore' in p_clean
+        )
+        wants_crit_dmg = (
+            'spell crit damage' in p_clean
+            or 'spell critical damage' in p_clean
+            or 'spellcriticaldamage' in p_clean
+        )
+        if wants_spellpower and (
+            is_lore_buff or is_crit_dmg_buff or is_amp_buff
+            or is_defense_buff or is_attunement_buff
+            or typ in ('elemental resonance', 'spell resonance')
+        ):
+            continue
+        if wants_lore and (is_crit_dmg_buff or is_amp_buff or is_defense_buff or is_attunement_buff):
+            continue
+        if wants_crit_dmg and (is_lore_buff or is_amp_buff or is_defense_buff or is_attunement_buff):
+            continue
 
-        if 'spell power' in p_clean:
-            direct.append(p_clean.replace('spell power', 'spellpower'))
-        if 'spell crit chance' in p_clean or 'spell lore' in p_clean:
-            ele = p_clean.replace('spell crit chance', '').replace('spell lore', '').strip()
-            direct.append(f"{ele} spelllore")
-            direct.append(f"{ele} spell lore")
-        if 'spell crit damage' in p_clean or 'spell critical damage' in p_clean:
-            ele = p_clean.replace('spell crit damage', '').replace('spell critical damage', '').strip()
-            direct.append(f"{ele} spellcriticaldamage")
-            direct.append(f"{ele} spell critical damage")
-        if 'dc' in p_clean or 'focus' in p_clean:
-            school = p_clean.replace('dc', '').replace('focus', '').replace('spell', '').strip()
-            direct.append(f"{school} spellfocus")
-            direct.append(f"{school} spell focus")
-            # Universal, school-agnostic — hence implied, not direct. A
-            # priority that names Spell Focus Mastery outright already
-            # matches it through `direct` above.
-            implied.append("spell focus mastery")
-            implied.append("spellfocusmastery")
-        return direct, implied
+        direct, implied = match_terms(p_clean)
+        if any(m in combined for m in direct):
+            direct_matches.append(p_base)
+        elif any(m in combined for m in implied):
+            implied_matches.append(p_base)
 
-    # Two passes: every priority gets a shot at a DIRECT match before any
-    # priority is allowed to claim the buff through an implied one. Within a
-    # pass, earlier priorities still win, preserving the original ordering
-    # semantics. A user who lists only school DCs and no Spell Focus Mastery
-    # priority still credits SFM buffs on the second pass, exactly as before.
-    for use_implied in (False, True):
-        for p in priorities:
-            p_base = re.sub(r'\[\d+\]', '', p).strip()
-            required_bonus, p_clean = _split_bonus_type_prefix(p_base.lower())
-            if required_bonus and required_bonus != bonus_type:
-                continue
-            # Weapon combat properties are matched by exact element name in
-            # parse_items (§15.2) and must never go through the substring heuristic.
-            if p_clean in WEAPON_BASE_STATS:
-                continue
-            # Only a priority that actually asks for a save may claim a
-            # defensive saving-throw buff (see is_save_buff above).
-            if is_save_buff and 'save' not in p_clean and 'resist' not in p_clean:
-                continue
-            # Likewise, only a skill-seeking priority may claim a skill buff
-            # (see is_skill_buff above) — this is what stops an "Intelligence"
-            # ability priority from absorbing "Intelligence Skills" buffs.
-            if is_skill_buff and not _priority_wants_skill(p_clean):
-                continue
-            # Only a priority explicitly asking for a hireling stat may claim
-            # a Hireling* buff (see is_hireling_buff above).
-            if is_hireling_buff and 'hireling' not in p_clean:
-                continue
+    if direct_matches:
+        seen = set()
+        return [x for x in direct_matches if not (x in seen or seen.add(x))]
+    if implied_matches:
+        seen = set()
+        return [x for x in implied_matches if not (x in seen or seen.add(x))]
+    return []
 
-            direct, implied = match_terms(p_clean)
-            for m in (implied if use_implied else direct):
-                if m in combined:
-                    return p_base
-    return None
+
+def normalize_stat_name(typ, item, desc, priorities, bonus_type=None):
+    matches = normalize_all_stat_names(typ, item, desc, priorities, bonus_type=bonus_type)
+    return matches[0] if matches else None

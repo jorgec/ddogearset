@@ -96,7 +96,8 @@ func (a *App) ensureCatalogSeeded() (string, error) {
 	}
 
 	if !needsSeed {
-		if _, err := catalog.Open(installedPath); err == nil {
+		if db, err := catalog.Open(installedPath); err == nil {
+			db.Close()
 			return installedPath, nil
 		}
 		// The installed file exists but won't even open — corrupt or from an

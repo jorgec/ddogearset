@@ -99,7 +99,7 @@ func TestSaveThenLoadRoundTripsTheConfiguration(t *testing.T) {
 	if equipped["Helmet"] != "Legendary Lamordian Bowler" || len(equipped) != 2 {
 		t.Errorf("pre_equipped = %v", equipped)
 	}
-	augments := cfg["pre_filled_augments"].(map[string]map[string]string)
+	augments := cfg["pre_filled_augments"].(map[string]map[string]interface{})
 	if augments["Armor"]["Yellow"] != "Topaz of Transmuted Power" {
 		t.Errorf("pre_filled_augments = %v", augments)
 	}
@@ -301,17 +301,19 @@ func dumpBuild(t *testing.T, db *sql.DB, buildUUID string) map[string][]string {
 	t.Helper()
 	queries := map[string]string{
 		"slots":     "SELECT origin, slot, item_uuid, item_name FROM gearset_slot WHERE build_uuid = ? ORDER BY origin, slot",
-		"augments":  "SELECT origin, slot, colour, augment_uuid, augment_name FROM gearset_augment WHERE build_uuid = ? ORDER BY origin, slot, colour",
+		"augments":  "SELECT origin, slot, colour, position, augment_uuid, augment_name FROM gearset_augment WHERE build_uuid = ? ORDER BY origin, slot, colour, position",
 		"filigrees": "SELECT origin, bucket, position, filigree_uuid, filigree_name FROM gearset_filigree WHERE build_uuid = ? ORDER BY origin, bucket, position",
 		"priority":  "SELECT position, raw_text, tier, COALESCE(cap, -1) FROM build_priority WHERE build_uuid = ? ORDER BY position",
 		"packs":     "SELECT pack FROM build_excluded_pack WHERE build_uuid = ? ORDER BY pack",
 		"caster":    "SELECT kind, value FROM build_caster_option WHERE build_uuid = ? ORDER BY kind, value",
+		"checklist": "SELECT item_name, owned FROM build_checklist_owned WHERE build_uuid = ? ORDER BY item_name",
 		"orphans":   "SELECT kind, COALESCE(slot,''), name FROM orphan_reference WHERE build_uuid = ? ORDER BY kind, name",
 		"build": `SELECT name, build_type, max_level, COALESCE(weapon_style,''),
 			COALESCE(offhand_style,''), COALESCE(armor_restriction,''),
 			minor_artifact_filigree_slots, raid_item_limit, swashbuckling,
 			runearm_use, is_dino_artifact, exclude_gem_of_many_facets,
-			caster_restrict_weapon_families FROM build WHERE uuid = ?`,
+			caster_restrict_weapon_families, maximize_colorless_first,
+			gear_preference FROM build WHERE uuid = ?`,
 	}
 
 	out := map[string][]string{}
@@ -404,5 +406,229 @@ func TestListBuildsIsOrderedByCreationNewestFirst(t *testing.T) {
 	builds, _ = ListBuilds(db)
 	if builds[0].Name != "Third" {
 		t.Errorf("re-saving a build moved it in the list: now %q is first", builds[0].Name)
+	}
+}
+
+type stubCatalog struct {
+	items     map[string]string
+	augments  map[string]string
+	filigrees map[string]string
+	itemNames map[string]string
+	augNames  map[string]string
+	filNames  map[string]string
+}
+
+func (s *stubCatalog) ItemUUID(name string) (string, bool) {
+	v, ok := s.items[normalizeName(name)]
+	return v, ok
+}
+func (s *stubCatalog) AugmentUUID(name, colour string) (string, bool) {
+	if v, ok := s.augments[augmentKey(name, colour)]; ok {
+		return v, true
+	}
+	var found string
+	matches := 0
+	prefix := normalizeName(name) + "\x1f"
+	for k, v := range s.augments {
+		if strings.HasPrefix(k, prefix) {
+			matches++
+			found = v
+		}
+	}
+	if matches == 1 {
+		return found, true
+	}
+	return "", false
+}
+func (s *stubCatalog) FiligreeUUID(name string) (string, bool) {
+	v, ok := s.filigrees[normalizeName(name)]
+	return v, ok
+}
+func (s *stubCatalog) ItemName(uuid string) (string, bool) {
+	v, ok := s.itemNames[uuid]
+	return v, ok
+}
+func (s *stubCatalog) AugmentName(uuid string) (string, bool) {
+	v, ok := s.augNames[uuid]
+	return v, ok
+}
+func (s *stubCatalog) FiligreeName(uuid string) (string, bool) {
+	v, ok := s.filNames[uuid]
+	return v, ok
+}
+
+func TestSaveLoadRoundTripsNewConfigFieldsAndMultiSameColorAugments(t *testing.T) {
+	db, _ := openTestDB(t)
+	cat := &stubCatalog{
+		items: map[string]string{
+			"legendary lamordian bowler": "item-helm",
+			"sacrificial dagger":         "item-dagger",
+		},
+		augments: map[string]string{
+			"aug a\x1fvariant":             "aug-a",
+			"aug b\x1fvariant":             "aug-b",
+			"topaz of transmuted power\x1fyellow": "aug-topaz",
+		},
+		filigrees: map[string]string{
+			"lunar magic: +9 force spell power": "fil-lunar",
+		},
+	}
+
+	cfg := sampleConfig()
+	cfg["maximize_colorless_first"] = true
+	cfg["gear_preference"] = "sun_moon_slots"
+	cfg["checklist_owned"] = map[string]interface{}{
+		"Legendary Lamordian Bowler": true,
+		"Sacrificial Dagger":         false,
+	}
+	cfg["pre_equipped"] = map[string]interface{}{
+		"Helmet":  "Legendary Lamordian Bowler",
+		"Weapon1": "Sacrificial Dagger",
+	}
+	cfg["pre_filled_augments"] = map[string]interface{}{
+		"Weapon1": map[string]interface{}{
+			"Variant": []interface{}{"Aug A", "Aug B"},
+		},
+		"Helmet": []interface{}{"Aug A", "Aug B"},
+	}
+
+	saved, err := SaveBuild(db, cat, cfg, testAppVersion)
+	if err != nil {
+		t.Fatalf("SaveBuild: %v", err)
+	}
+
+	loaded, err := LoadBuild(db, saved.UUID)
+	if err != nil {
+		t.Fatalf("LoadBuild: %v", err)
+	}
+	if got, _ := loaded.Config["maximize_colorless_first"].(bool); !got {
+		t.Errorf("maximize_colorless_first = %v, want true", loaded.Config["maximize_colorless_first"])
+	}
+	if got, _ := loaded.Config["gear_preference"].(string); got != "sun_moon_slots" {
+		t.Errorf("gear_preference = %q, want sun_moon_slots", got)
+	}
+	checklist, ok := loaded.Config["checklist_owned"].(map[string]bool)
+	if !ok || !checklist["Legendary Lamordian Bowler"] || checklist["Sacrificial Dagger"] {
+		t.Errorf("checklist_owned = %#v", loaded.Config["checklist_owned"])
+	}
+	augs := loaded.Config["pre_filled_augments"].(map[string]map[string]interface{})
+	w1Var, ok := augs["Weapon1"]["Variant"].([]string)
+	if !ok || len(w1Var) != 2 || w1Var[0] != "Aug A" || w1Var[1] != "Aug B" {
+		t.Errorf("Weapon1 Variant augments = %#v", augs["Weapon1"]["Variant"])
+	}
+	helmLegacy, ok := augs["Helmet"][""].([]string)
+	if !ok || len(helmLegacy) != 2 || helmLegacy[0] != "Aug A" || helmLegacy[1] != "Aug B" {
+		t.Errorf("Helmet legacy augments = %#v", augs["Helmet"][""])
+	}
+
+	// Verify AcceptSuggestion preserves multi-same-colour augments via position.
+	suggestedResult := map[string]interface{}{
+		"success": true,
+		"gearSet": map[string]interface{}{"Weapon1": "Sacrificial Dagger"},
+		"slots": map[string]interface{}{
+			"Weapon1": map[string]interface{}{
+				"augments": []interface{}{
+					map[string]interface{}{"name": "Aug A", "color": "Variant"},
+					map[string]interface{}{"name": "Aug B", "color": "Variant"},
+				},
+			},
+		},
+	}
+	if _, err := SaveSuggestion(db, cat, saved.UUID, suggestedResult); err != nil {
+		t.Fatalf("SaveSuggestion: %v", err)
+	}
+	if _, err := AcceptSuggestion(db, saved.UUID); err != nil {
+		t.Fatalf("AcceptSuggestion: %v", err)
+	}
+	accepted, err := LoadBuild(db, saved.UUID)
+	if err != nil {
+		t.Fatalf("LoadBuild after AcceptSuggestion: %v", err)
+	}
+	accAugs := accepted.Config["pre_filled_augments"].(map[string]map[string]interface{})
+	accVar, ok := accAugs["Weapon1"]["Variant"].([]string)
+	if !ok || len(accVar) != 2 || accVar[0] != "Aug A" || accVar[1] != "Aug B" {
+		t.Errorf("accepted Weapon1 Variant augments = %#v", accAugs["Weapon1"]["Variant"])
+	}
+}
+
+func TestLoadBuildResolvesRenamedEntitiesByUUID(t *testing.T) {
+	db, _ := openTestDB(t)
+	v1 := &stubCatalog{
+		items:     map[string]string{"old helm": "uuid-helm", "old armor": "uuid-armor"},
+		augments:  map[string]string{"old topaz\x1fyellow": "uuid-aug"},
+		filigrees: map[string]string{"old filigree": "uuid-fil"},
+	}
+	cfg := sampleConfig()
+	cfg["pre_equipped"] = map[string]interface{}{"Helmet": "Old Helm", "Armor": "Old Armor"}
+	cfg["pre_filled_augments"] = map[string]interface{}{"Armor": map[string]interface{}{"Yellow": "Old Topaz"}}
+	cfg["pre_filled_filigrees"] = map[string]interface{}{"weapon": []interface{}{"Old Filigree"}, "artifact": []interface{}{}}
+
+	saved, err := SaveBuild(db, v1, cfg, testAppVersion)
+	if err != nil {
+		t.Fatalf("SaveBuild: %v", err)
+	}
+
+	v2 := &stubCatalog{
+		itemNames: map[string]string{"uuid-helm": "Legendary Renamed Helm", "uuid-armor": "Legendary Renamed Armor"},
+		augNames:  map[string]string{"uuid-aug": "Legendary Renamed Topaz"},
+		filNames:  map[string]string{"uuid-fil": "Renamed Filigree"},
+	}
+	loaded, err := LoadBuildWithCatalog(db, v2, saved.UUID)
+	if err != nil {
+		t.Fatalf("LoadBuildWithCatalog: %v", err)
+	}
+	if len(loaded.Orphans) != 0 {
+		t.Errorf("unexpected orphans: %+v", loaded.Orphans)
+	}
+	eq := loaded.Config["pre_equipped"].(map[string]string)
+	if eq["Helmet"] != "Legendary Renamed Helm" || eq["Armor"] != "Legendary Renamed Armor" {
+		t.Errorf("renamed items did not resolve: %v", eq)
+	}
+	augs := loaded.Config["pre_filled_augments"].(map[string]map[string]interface{})
+	if augs["Armor"]["Yellow"] != "Legendary Renamed Topaz" {
+		t.Errorf("renamed augment did not resolve: %v", augs)
+	}
+	fils := loaded.Config["pre_filled_filigrees"].(map[string][]string)
+	if len(fils["weapon"]) != 1 || fils["weapon"][0] != "Renamed Filigree" {
+		t.Errorf("renamed filigree did not resolve: %v", fils)
+	}
+}
+
+func TestLoadBuildReportsRemovedEntitiesAsOrphans(t *testing.T) {
+	db, _ := openTestDB(t)
+	v1 := &stubCatalog{
+		items:     map[string]string{"old helm": "uuid-helm", "old armor": "uuid-armor"},
+		augments:  map[string]string{"old topaz\x1fyellow": "uuid-aug"},
+		filigrees: map[string]string{"old filigree": "uuid-fil"},
+	}
+	cfg := sampleConfig()
+	cfg["pre_equipped"] = map[string]interface{}{"Helmet": "Old Helm", "Armor": "Old Armor"}
+	cfg["pre_filled_augments"] = map[string]interface{}{"Armor": map[string]interface{}{"Yellow": "Old Topaz"}}
+	cfg["pre_filled_filigrees"] = map[string]interface{}{"weapon": []interface{}{"Old Filigree"}, "artifact": []interface{}{}}
+
+	saved, err := SaveBuild(db, v1, cfg, testAppVersion)
+	if err != nil {
+		t.Fatalf("SaveBuild: %v", err)
+	}
+
+	// Only armor survives in v2; helm, augment, and filigree were removed.
+	v2 := &stubCatalog{
+		itemNames: map[string]string{"uuid-armor": "Old Armor"},
+		augNames:  map[string]string{},
+		filNames:  map[string]string{},
+	}
+	loaded, err := LoadBuildWithCatalog(db, v2, saved.UUID)
+	if err != nil {
+		t.Fatalf("LoadBuildWithCatalog: %v", err)
+	}
+	eq := loaded.Config["pre_equipped"].(map[string]string)
+	if _, exists := eq["Helmet"]; exists {
+		t.Errorf("removed item remained in pre_equipped: %v", eq)
+	}
+	if eq["Armor"] != "Old Armor" {
+		t.Errorf("surviving item missing: %v", eq)
+	}
+	if len(loaded.Orphans) != 3 {
+		t.Fatalf("got %d orphans, want 3: %+v", len(loaded.Orphans), loaded.Orphans)
 	}
 }

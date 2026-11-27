@@ -532,16 +532,16 @@ def parse_filigrees(base_dir, priorities):
 
             for f_node in tree.findall('.//Filigree'):
                 filigree = _filigree_from_node(f_node, priorities)
-
-                # Candidacy, not extraction: a filigree granting nothing the
-                # current priorities name adds only variables to the model. The
-                # ETL deliberately does NOT apply this — the catalog holds every
-                # filigree regardless of anyone's priorities.
-                if filigree['buffs']:
+                if filigree:
                     filigrees.append(filigree)
         except Exception:
             pass
 
+    active_set_names = {s for s, tiers in sets.items() if any(tiers.values())}
+    filigrees = [
+        f for f in filigrees
+        if f['buffs'] or (f.get('set') in active_set_names) or any(s in active_set_names for s in f.get('sets', []))
+    ]
     return filigrees, sets
 
 
@@ -926,15 +926,25 @@ def create_model(items, sets, augments, filigrees, entries, art_slots, required_
         if not eligible_types or slot not in required_slots:
             return
         pre_equipped_name = (pre_equipped or {}).get(slot)
+        other_locked_names = {
+            name for s, name in (pre_equipped or {}).items()
+            if s != slot and name and name != pre_equipped_name
+        }
         types = {t.strip().lower() for t in eligible_types}
         slot_indices = [i for i, item in enumerate(items) if (i, slot) in x]
 
         def _matches_type(i):
             return (items[i].get('weapon_type') or '').lower() in types
 
-        candidates = [i for i in slot_indices if _matches_type(i) and items[i].get('craftable_family')]
+        def _is_available(i):
+            return items[i]['name'] not in other_locked_names
+
+        candidates = [
+            i for i in slot_indices
+            if _matches_type(i) and items[i].get('craftable_family') and _is_available(i)
+        ]
         if not candidates:
-            candidates = [i for i in slot_indices if _matches_type(i)]
+            candidates = [i for i in slot_indices if _matches_type(i) and _is_available(i)]
             types_desc = '/'.join(sorted(t.title() for t in types))
             hard_slot_notes.append(
                 f"No {types_desc} weapon from the required craftable families "
@@ -942,6 +952,8 @@ def create_model(items, sets, augments, filigrees, entries, art_slots, required_
                 f"Viktranium Experiment crafting, Den of Vipers) was available for {slot} "
                 f"under the current filters — fell back to any {types_desc} weapon."
             )
+        if not candidates:
+            candidates = [i for i in slot_indices if _is_available(i)]
 
         candidate_set = set(candidates)
         for i in slot_indices:
@@ -954,6 +966,7 @@ def create_model(items, sets, augments, filigrees, entries, art_slots, required_
     _restrict_weapon_slot_to_craftable_family('Weapon1', weapon1_eligible_types)
     _restrict_weapon_slot_to_craftable_family('Weapon2', weapon2_eligible_types)
 
+    locked_vars = set()
     if pre_equipped:
         for slot, eq_name in pre_equipped.items():
             if slot in required_slots:
@@ -961,6 +974,7 @@ def create_model(items, sets, augments, filigrees, entries, art_slots, required_
                     if item['name'] == eq_name:
                         if (i, slot) in x:
                             prob += x[(i, slot)] == 1
+                            locked_vars.add((i, slot))
                         break
 
     y = {}
@@ -979,6 +993,7 @@ def create_model(items, sets, augments, filigrees, entries, art_slots, required_
 
     matched_pre_filled_augment_count = 0
     unmatched_pre_filled_augments = []
+    locked_aug_counts = collections.Counter()
     if pre_filled_augments and pre_equipped:
         for slot, aug_entry in pre_filled_augments.items():
             if slot in required_slots and slot in pre_equipped:
@@ -999,6 +1014,9 @@ def create_model(items, sets, augments, filigrees, entries, art_slots, required_
                                     pairs.append((k, v))
                         else:
                             pairs = [(None, aug_name) for aug_name in aug_entry]
+                        color_counts = collections.Counter(item['augments'])
+                        used_color_counts = collections.Counter()
+                        locked_y_for_item = set()
                         for known_color, aug_name in pairs:
                             if not aug_name: continue
                             matched_aug_idx = None
@@ -1011,17 +1029,23 @@ def create_model(items, sets, augments, filigrees, entries, art_slots, required_
                                 continue
                             matched_aug = augments[matched_aug_idx]
                             matched_color = None
-                            if known_color and (matched_aug_idx, i, known_color) in y:
+                            if (known_color and (matched_aug_idx, i, known_color) in y
+                                    and used_color_counts[known_color] < color_counts[known_color]
+                                    and (matched_aug_idx, i, known_color) not in locked_y_for_item):
                                 matched_color = known_color
                             else:
-                                color_counts = collections.Counter(item['augments'])
                                 for c in color_counts.keys():
+                                    if used_color_counts[c] >= color_counts[c]:
+                                        continue
                                     if augment_fits_slot(matched_aug['type'], c, matched_aug['name']):
-                                        if (matched_aug_idx, i, c) in y:
+                                        if (matched_aug_idx, i, c) in y and (matched_aug_idx, i, c) not in locked_y_for_item:
                                             matched_color = c
                                             break
                             if matched_color:
                                 prob += y[(matched_aug_idx, i, matched_color)] == 1
+                                used_color_counts[matched_color] += 1
+                                locked_y_for_item.add((matched_aug_idx, i, matched_color))
+                                locked_aug_counts[matched_aug_idx] += 1
                                 matched_pre_filled_augment_count += 1
                             else:
                                 unmatched_pre_filled_augments.append(f"{aug_name} ({slot})")
@@ -1063,13 +1087,21 @@ def create_model(items, sets, augments, filigrees, entries, art_slots, required_
 
     # Pre-existing carve-out from INV-7: if the pool contains any minor artifact,
     # exactly one must be equipped. A DDO build rule, not a solver preference —
-    # do not relax it (EC-26).
+    # do not relax it (EC-26), unless every slot with a minor-artifact candidate
+    # has already been locked to a non-minor item by pre_equipped.
     minor_vars = []
+    locked_non_minor_slots = {s for (i, s) in locked_vars if not items[i].get('minor')}
+    locked_minor_count = sum(1 for (i, s) in locked_vars if items[i].get('minor'))
+    has_unblocked_minor = False
     for i, item in enumerate(items):
         if item['minor']:
-            minor_vars.extend([x[(item_idx, s)] for (item_idx, s) in x.keys() if item_idx == i])
-    if minor_vars:
-        prob += pulp.lpSum(minor_vars) == 1
+            for (item_idx, s) in x.keys():
+                if item_idx == i:
+                    minor_vars.append(x[(item_idx, s)])
+                    if s not in locked_non_minor_slots:
+                        has_unblocked_minor = True
+    if minor_vars and (locked_minor_count > 0 or has_unblocked_minor):
+        prob += pulp.lpSum(minor_vars) == max(1, locked_minor_count)
 
     # docs/HARD_REQUIRED_SLOTS_SPEC.md — Weapon1 must always be filled
     # (unconditional whenever it's a valid slot at all — build-type-agnostic,
@@ -1129,24 +1161,41 @@ def create_model(items, sets, augments, filigrees, entries, art_slots, required_
             prob += (pulp.lpSum(weapon1_vars) <=
                      1 - pulp.lpSum(handwraps_in_w2)), "Handwraps_In_W2_Locks_Weapon1"
 
+    # If the user pre-equipped a two-handed weapon, bow, or handwraps in Weapon1
+    # without pre-equipping Weapon2, Weapon2 cannot be occupied even if the
+    # selected weapon_style normally sets require_weapon2 (e.g. Dual Caster).
+    two_handed_types = {
+        'handwraps', 'quarterstaff', 'great axe', 'great sword',
+        'falchion', 'maul', 'great club', 'longbow', 'shortbow',
+    }
+    w1_locked_two_handed = any(
+        s == 'Weapon1' and (items[i].get('weapon_type') or '').lower() in two_handed_types
+        for (i, s) in locked_vars
+    )
+    if w1_locked_two_handed and not (pre_equipped or {}).get('Weapon2'):
+        require_weapon2 = False
+        weapon2_vars = [x[(i, 'Weapon2')] for i in range(len(items)) if (i, 'Weapon2') in x]
+        if weapon2_vars:
+            prob += pulp.lpSum(weapon2_vars) == 0, "Two_Handed_Pre_Equipped_Locks_Weapon2"
+
     if require_weapon2 and 'Weapon2' in required_slots:
         weapon2_vars = [x[(i, 'Weapon2')] for i in range(len(items)) if (i, 'Weapon2') in x]
         if weapon2_vars:
             prob += pulp.lpSum(weapon2_vars) == 1, "Weapon2_Required"
 
     # The raid-item cap is a SEARCH preference — a statement about what the
-    # solver may propose. It used to be skipped in calculate mode for exactly
-    # that reason (a gearset saved under a looser limit became permanently
-    # uncalculatable); recalculation has no model to constrain at all, so the
-    # carve-out has nowhere left to live and this is unconditionally a search
-    # constraint again.
+    # solver may propose. A user-locked (pre_equipped) raid item must never
+    # make the model infeasible when raid_item_limit is 0 (or smaller than the
+    # number of locked raid items); instead, locked raid items count toward the
+    # cap and the effective limit is at least the number of locked raid items.
     if raid_item_limit is not None and raid_item_limit >= 0:
         raid_vars = []
+        locked_raid_count = sum(1 for (i, s) in locked_vars if items[i].get('is_raid'))
         for i, item in enumerate(items):
             if item.get('is_raid'):
                 raid_vars.extend([x[(item_idx, s)] for (item_idx, s) in x.keys() if item_idx == i])
         if raid_vars:
-            prob += pulp.lpSum(raid_vars) <= raid_item_limit, "Max_Raid_Items"
+            prob += pulp.lpSum(raid_vars) <= max(raid_item_limit, locked_raid_count), "Max_Raid_Items"
 
     for i, item in enumerate(items):
         color_counts = collections.Counter(item['augments'])
@@ -1164,7 +1213,7 @@ def create_model(items, sets, augments, filigrees, entries, art_slots, required_
     # through rules.evaluate, which has no constraints to be unsatisfiable
     # against (0.5.1 Phase 4).
     for a in range(len(augments)):
-        prob += pulp.lpSum([y[(aug_idx, i, c)] for (aug_idx, i, c) in y.keys() if aug_idx == a]) <= 1
+        prob += pulp.lpSum([y[(aug_idx, i, c)] for (aug_idx, i, c) in y.keys() if aug_idx == a]) <= max(1, locked_aug_counts[a])
 
     if filigrees:
         base_name_groups = collections.defaultdict(list)
@@ -1202,7 +1251,7 @@ def create_model(items, sets, augments, filigrees, entries, art_slots, required_
     for k, tiers in sets.items():
         pieces = pulp.lpSum([x[(i, s)] for (i, s) in x.keys() if k in items[i]['sets']])
         if filigrees:
-            pieces += pulp.lpSum([fw[idx] + fm[idx] for idx, f in enumerate(filigrees) if f['set'] == k])
+            pieces += pulp.lpSum([fw[idx] + fm[idx] for idx, f in enumerate(filigrees) if k in (f.get('sets') or [f.get('set')])])
 
         for m in tiers.keys():
             prob += m * w_vars[(k, m)] <= pieces
@@ -1560,6 +1609,9 @@ def _glpk_cmd(tmlim=None, msg=1):
         raise RuntimeError(
             "glpsol not found. Set GLPSOL_PATH, or install GLPK so 'glpsol' is on PATH.")
     log_dir = os.path.dirname(glpsol_path) or "."
+    if not os.access(log_dir, os.W_OK):
+        import tempfile
+        log_dir = tempfile.gettempdir()
     options = ["--log", os.path.join(log_dir, "solver_progress.log")]
     if tmlim:
         # GLPK's --tmlim takes integer seconds.
@@ -1966,7 +2018,7 @@ def reconcile_solution(model, tmlim=RECONCILE_TMLIM):
             if k in model.items[i].get('sets', []):
                 pieces += 1
         for idx, f in enumerate(model.filigrees):
-            if f.get('set') != k:
+            if k not in (f.get('sets') or [f.get('set')]):
                 continue
             if idx in model.fw and _val(model.fw[idx]) > 0.5:
                 pieces += 1

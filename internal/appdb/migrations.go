@@ -18,6 +18,7 @@ var migrations = []struct {
 	sql string
 }{
 	{to: 2, sql: runHistoryDDL},
+	{to: 3, sql: schemaV3DDL},
 }
 
 // runHistoryDDL adds run history — 0.5.1 Phase 6, schema doc §5.2.
@@ -91,6 +92,38 @@ CREATE TABLE run_warning (
     message  TEXT    NOT NULL,
     PRIMARY KEY (run_uuid, position)
 ) WITHOUT ROWID;
+`
+
+// schemaV3DDL persists ChecklistOwned, MaximizeColorlessFirst, GearPreference,
+// and allows multiple augments of the same colour per slot via `position`.
+const schemaV3DDL = `
+ALTER TABLE build ADD COLUMN maximize_colorless_first INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE build ADD COLUMN gear_preference TEXT NOT NULL DEFAULT 'balanced';
+
+CREATE TABLE build_checklist_owned (
+    build_uuid TEXT    NOT NULL REFERENCES build(uuid) ON DELETE CASCADE,
+    item_name  TEXT    NOT NULL,
+    owned      INTEGER NOT NULL DEFAULT 1,
+    PRIMARY KEY (build_uuid, item_name)
+) WITHOUT ROWID;
+
+CREATE TABLE gearset_augment_v3 (
+    build_uuid   TEXT    NOT NULL REFERENCES build(uuid) ON DELETE CASCADE,
+    origin       TEXT    NOT NULL CHECK (origin IN ('equipped','suggested')),
+    slot         TEXT    NOT NULL,
+    colour       TEXT    NOT NULL,
+    position     INTEGER NOT NULL DEFAULT 0,
+    augment_uuid TEXT    NOT NULL,
+    augment_name TEXT    NOT NULL,
+    PRIMARY KEY (build_uuid, origin, slot, colour, position)
+) WITHOUT ROWID;
+
+INSERT INTO gearset_augment_v3 (build_uuid, origin, slot, colour, position, augment_uuid, augment_name)
+SELECT build_uuid, origin, slot, colour, 0, augment_uuid, augment_name
+  FROM gearset_augment;
+
+DROP TABLE gearset_augment;
+ALTER TABLE gearset_augment_v3 RENAME TO gearset_augment;
 `
 
 // applyMigrations moves an existing app.db forward to SchemaVersion.

@@ -269,6 +269,8 @@ def _item_buffs_from_node(item_node, priorities, wanted_weapon_stats,
         b_desc = buff_node.findtext('Description1')
         b_val = buff_node.findtext('Value1')
         b_bonus = buff_node.findtext('BonusType')
+        if not b_bonus and b_type and ('lore' in b_type.lower() or 'power of' in b_type.lower() or 'powerofthe' in b_type.lower()):
+            b_bonus = 'Equipment'
 
         stat = normalize_stat_name(b_type, b_item, b_desc, priorities, bonus_type=b_bonus)
         if not stat and keep_unmatched and b_val and b_bonus:
@@ -393,7 +395,7 @@ def parse_sets(base_dir, priorities):
                 for effect_node in buff_node.findall('Effect'):
                     b_types = [t.text for t in effect_node.findall('Type') if t.text]
                     b_bonus = effect_node.findtext('Bonus')
-                    b_item = effect_node.findtext('Item')
+                    b_items = [it.text for it in effect_node.findall('Item') if it.text] or [None]
                     amt_node = effect_node.find('Amount')
                     b_val = amt_node.text if amt_node is not None else None
 
@@ -401,9 +403,10 @@ def parse_sets(base_dir, priorities):
                         try:
                             val = float(b_val)
                             for t in b_types:
-                                stat = normalize_stat_name(t, b_item, "", priorities, bonus_type=b_bonus)
-                                if stat:
-                                    set_bonuses[name][count].append((stat, b_bonus.strip(), val))
+                                for b_item in b_items:
+                                    stat = normalize_stat_name(t, b_item, "", priorities, bonus_type=b_bonus)
+                                    if stat:
+                                        set_bonuses[name][count].append((stat, b_bonus.strip(), val))
                         except ValueError:
                             pass
     except Exception:
@@ -425,7 +428,7 @@ def _effect_buffs_from_node(effect_node, priorities, keep_unmatched=False,
     """
     b_types = [t.text for t in effect_node.findall('Type') if t.text]
     b_bonus = effect_node.findtext('Bonus')
-    b_item = effect_node.findtext('Item')
+    b_items = [it.text for it in effect_node.findall('Item') if it.text] or [None]
     amt_node = effect_node.find('Amount')
     b_val = amt_node.text if amt_node is not None else None
 
@@ -436,12 +439,13 @@ def _effect_buffs_from_node(effect_node, priorities, keep_unmatched=False,
         except ValueError:
             return out
         for t in b_types:
-            stat = normalize_stat_name(t, b_item, "", priorities, bonus_type=b_bonus)
-            if not stat and keep_unmatched:
-                stat = _raw_stat_name(t, b_item)
-            if stat:
-                entry = (stat, b_bonus.strip(), val)
-                out.append(entry + ((t, b_item),) if with_raw else entry)
+            for b_item in b_items:
+                stat = normalize_stat_name(t, b_item, "", priorities, bonus_type=b_bonus)
+                if not stat and keep_unmatched:
+                    stat = _raw_stat_name(t, b_item)
+                if stat:
+                    entry = (stat, b_bonus.strip(), val)
+                    out.append(entry + ((t, b_item),) if with_raw else entry)
     return out
 
 

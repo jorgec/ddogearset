@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { resultStore, configStore, isOptimizing, hydrateConfigFromSlots, showToast, hydratedSlots } from '$lib/store';
+  import { resultStore, configStore, isOptimizing, hydrateConfigFromSlots, showToast, hydratedSlots, hydratedFiligreeBuckets } from '$lib/store';
   import { pickFile, readTextFile } from '$lib/services/filePicker';
   import { withTimeout, solveTimeoutMs } from '$lib/services/rpc';
   import { RunOptimization, SaveGearset, GetAppVersion, VerifyGearsetChecksum, GetSetBonus,
@@ -312,6 +312,7 @@
           $configStore = migrateLegacyConfig(mainModels.OptimizationPayload.createFrom(
               { ...$configStore, ...updated.config, calculate_only: false }));
           $hydratedSlots = new Set();
+          $hydratedFiligreeBuckets = new Set();
           await refreshBuilds();
           showToast('Equipped the suggested gearset.', 'success');
       } catch (e) {
@@ -407,6 +408,7 @@
       // recalculating them.
       $resultStore = null as any;
       $hydratedSlots = new Set();
+      $hydratedFiligreeBuckets = new Set();
       $isOptimizing = false;
       showBuildBrowser = false;
       await calculateStats();
@@ -459,6 +461,7 @@
 
           const data = JSON.parse(rawText);
           $hydratedSlots = new Set();
+          $hydratedFiligreeBuckets = new Set();
           if (data.config && data.result) {
               // Full format: hydrate both config params and result
               const loadedConfig = {...$configStore, ...data.config, calculate_only: false};
@@ -530,11 +533,27 @@
           // gearset's slots detail so calculate_only mode reflects exactly
           // what was loaded, instead of stripping anything not already in
           // configStore.pre_equipped. See docs/ENGINEERING.md "Known Issues".
+          const before = new Set(Object.keys($configStore.pre_equipped));
+          const beforeWeaponEmpty = !($configStore.pre_filled_filigrees?.weapon || []).some(Boolean);
+          const beforeArtifactEmpty = !($configStore.pre_filled_filigrees?.artifact || []).some(Boolean);
           const hydrated = hydrateConfigFromSlots($configStore, $resultStore?.slots);
           if (hydrated) {
               $configStore.pre_equipped = hydrated.pre_equipped;
               $configStore.pre_filled_augments = hydrated.pre_filled_augments;
               $configStore.pre_filled_filigrees = hydrated.pre_filled_filigrees;
+              const next = new Set($hydratedSlots);
+              for (const slot of Object.keys(hydrated.pre_equipped)) {
+                  if (!before.has(slot)) next.add(slot);
+              }
+              $hydratedSlots = next;
+              const nextBuckets = new Set($hydratedFiligreeBuckets);
+              if (beforeWeaponEmpty && (hydrated.pre_filled_filigrees.weapon || []).some(Boolean)) {
+                  nextBuckets.add('weapon');
+              }
+              if (beforeArtifactEmpty && (hydrated.pre_filled_filigrees.artifact || []).some(Boolean)) {
+                  nextBuckets.add('artifact');
+              }
+              $hydratedFiligreeBuckets = nextBuckets;
           }
           // A recalculation takes a NARROWED request, not the whole config:
           // RecalculationRequest has nowhere to put a search restriction, so

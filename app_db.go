@@ -144,7 +144,12 @@ func (a *App) LoadBuild(buildUUID string) (LoadedBuildPayload, error) {
 	if a.appDB == nil {
 		return out, fmt.Errorf("user data is unavailable")
 	}
-	loaded, err := appdb.LoadBuild(a.appDB, buildUUID)
+	var names appdb.CatalogNames
+	if resolver, closeCatalog, err := a.nameResolver(); err == nil {
+		defer closeCatalog()
+		names = resolver
+	}
+	loaded, err := appdb.LoadBuildWithCatalog(a.appDB, names, buildUUID)
 	if err != nil {
 		return out, err
 	}
@@ -203,7 +208,12 @@ func (a *App) GetSuggestion(buildUUID string) (map[string]interface{}, error) {
 	if a.appDB == nil {
 		return nil, fmt.Errorf("user data is unavailable")
 	}
-	return appdb.LoadGearset(a.appDB, buildUUID, appdb.OriginSuggested)
+	var names appdb.CatalogNames
+	if resolver, closeCatalog, err := a.nameResolver(); err == nil {
+		defer closeCatalog()
+		names = resolver
+	}
+	return appdb.LoadGearsetWithCatalog(a.appDB, names, buildUUID, appdb.OriginSuggested)
 }
 
 // BuildIDForCurrentConfig tells the frontend which build a configuration maps

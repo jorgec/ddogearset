@@ -26,7 +26,7 @@ from .transform import TransformResult
 SCHEMA_VERSION = 1
 
 DDL = """
-PRAGMA journal_mode = WAL;
+PRAGMA journal_mode = DELETE;
 PRAGMA foreign_keys = ON;
 
 CREATE TABLE catalog_meta (
@@ -75,7 +75,7 @@ CREATE TABLE item (
     -- substitute for it, this is how Go's item-detail panel and full-text
     -- search stay possible without ever reading DDOBuilderV2 XML at runtime.
     raw_xml           TEXT NOT NULL
-) WITHOUT ROWID;
+);
 
 -- Known gap: not populated in 0.5.0 (etl/transform.py's `transform()`
 -- docstring). Created so a future ETL pass needs no migration to fill it.
@@ -104,7 +104,7 @@ CREATE TABLE augment (
     colour    TEXT NOT NULL,
     min_level INTEGER NOT NULL DEFAULT 0,
     raw_xml   TEXT NOT NULL
-) WITHOUT ROWID;
+);
 CREATE INDEX augment_name_idx ON augment(name);
 
 CREATE TABLE filigree_base (
@@ -118,7 +118,7 @@ CREATE TABLE filigree (
     base_uuid     TEXT REFERENCES filigree_base(uuid),
     variant_label TEXT,
     raw_xml       TEXT NOT NULL
-) WITHOUT ROWID;
+);
 
 -- raw_xml is NULLABLE here (unlike item/augment/filigree): a set can be
 -- referenced by an item's/filigree's own <SetBonus> membership tag without
@@ -128,7 +128,7 @@ CREATE TABLE gear_set (
     uuid    TEXT PRIMARY KEY,
     name    TEXT NOT NULL UNIQUE,
     raw_xml TEXT
-) WITHOUT ROWID;
+);
 
 CREATE TABLE filigree_set (
     filigree_uuid TEXT NOT NULL REFERENCES filigree(uuid) ON DELETE CASCADE,
@@ -332,6 +332,8 @@ def build_catalog(result: TransformResult, out_path: Path, *, registry_path: Pat
                  ddobuilder_version),
             )
             conn.commit()
+            conn.execute("PRAGMA journal_mode = DELETE")
+            conn.execute("VACUUM")
         finally:
             conn.close()
 

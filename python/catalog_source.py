@@ -43,7 +43,7 @@ from rules.constants import (
     WEAPON_BASE_STATS,
 )
 from rules.extract import COLORLESS_AUGMENT_NAME_PATTERN, wanted_weapon_stats_for
-from rules.naming import _is_proc_presence_flag_type, _proc_priority_match, normalize_stat_name
+from rules.naming import _is_proc_presence_flag_type, _proc_priority_match, normalize_stat_name, normalize_all_stat_names
 from rules.provenance import _resolve_pack_closure
 
 # Set by app.go (replacing DDO_DATA_PATH). Falls back to a dev-local build so
@@ -70,40 +70,32 @@ def connect(path: Optional[str] = None) -> sqlite3.Connection:
     return sqlite3.connect(f"file:{p}?mode=ro&immutable=1", uri=True)
 
 
-def _buff(raw_type, raw_target, bonus_type, value, priorities, wanted_weapon_stats=None):
-    """One (stat, bonus_type, value) triple, or None if no priority claims it.
-
-    Weapon base stats are a SPECIAL CASE, not a substring match: §15.2 says
-    they "are matched by exact element name in parse_items and must never go
-    through the substring heuristic" — `normalize_stat_name` has an explicit
-    guard skipping them (`if p_clean in WEAPON_BASE_STATS: continue`) for
-    exactly this reason. `_weapon_base_buffs` looks them up in
-    `wanted_weapon_stats` (built once per call by `wanted_weapon_stats_for`) by
-    exact canonical name, never by substring. The catalog stores the raw
-    canonical name as `raw_type` (walk.py tags weapon buffs `(s, None)` where
-    `s` IS the canonical name), so the same exact-lookup is reproduced here —
-    routing this through normalize_stat_name instead was the one real bug
-    Phase 4's snapshot comparison caught.
-    """
+def _buffs(raw_type, raw_target, bonus_type, value, priorities, wanted_weapon_stats=None):
+    """(stat, bonus_type, value) triples for all priorities claimed by this raw buff."""
     if raw_type in WEAPON_BASE_STATS:
         if not wanted_weapon_stats:
-            return None
+            return []
         user_name = wanted_weapon_stats.get(raw_type)
         if not user_name:
-            return None
-        return (user_name, bonus_type.strip() if bonus_type else bonus_type, value)
+            return []
+        return [(user_name, bonus_type.strip() if bonus_type else bonus_type, value)]
 
     if bonus_type == PROC_BONUS_TYPE and _is_proc_presence_flag_type(raw_type):
         proc_stat = _proc_priority_match(raw_type, priorities)
         if not proc_stat:
-            return None
-        return (proc_stat, PROC_BONUS_TYPE, 1.0)
+            return []
+        return [(proc_stat, PROC_BONUS_TYPE, 1.0)]
 
-    stat = normalize_stat_name(raw_type, raw_target, "", priorities,
-                               bonus_type=bonus_type)
-    if not stat:
-        return None
-    return (stat, bonus_type.strip() if bonus_type else bonus_type, value)
+    stats = normalize_all_stat_names(raw_type, raw_target, "", priorities,
+                                     bonus_type=bonus_type)
+    b_type = bonus_type.strip() if bonus_type else bonus_type
+    return [(st, b_type, value) for st in stats]
+
+
+def _buff(raw_type, raw_target, bonus_type, value, priorities, wanted_weapon_stats=None):
+    """One (stat, bonus_type, value) triple, or None if no priority claims it."""
+    res = _buffs(raw_type, raw_target, bonus_type, value, priorities, wanted_weapon_stats)
+    return res[0] if res else None
 
 
 def _load_items(conn) -> Dict[str, dict]:
@@ -172,6 +164,8 @@ def parse_items(catalog, max_ml, priorities, allowed_armor, allowed_w1_list,
         if '(dino)' in art_slot_input:
             force_dino = True
             art_slot_input = art_slot_input.replace('(dino)', '').strip()
+        if art_slot_input == 'any':
+            art_slot_input = ''
 
     # Pack closure: build lookup dicts so _resolve_pack_closure can trace
     # ingredient chains through items outside the current ML window.
@@ -249,9 +243,8 @@ def parse_items(catalog, max_ml, priorities, allowed_armor, allowed_w1_list,
 
         buffs = []
         for raw_type, raw_target, bonus_type, value in it['raw_buffs']:
-            b = _buff(raw_type, raw_target, bonus_type, value, priorities,
-                     wanted_weapon_stats=wanted_weapon_stats)
-            if b:
+            for b in _buffs(raw_type, raw_target, bonus_type, value, priorities,
+                           wanted_weapon_stats=wanted_weapon_stats):
                 buffs.append(b)
 
         out.append({
@@ -344,8 +337,7 @@ def parse_augments(catalog, max_ml, priorities, pre_filled_augment_names=None,
         buffs = []
         for raw_type, raw_target, bonus_type, value in a['raw_buffs']:
             effective_value = level_override if is_level_scaled else value
-            b = _buff(raw_type, raw_target, bonus_type, effective_value, priorities)
-            if b:
+            for b in _buffs(raw_type, raw_target, bonus_type, effective_value, priorities):
                 buffs.append(b)
 
         # Shape B — see _augment_from_node's comment in rules/extract.py.
@@ -396,8 +388,7 @@ def _load_tiers(conn, origin_hint: str, priorities) -> Dict[str, Dict[int, list]
         WHERE st.origin_hint = ?
         ORDER BY gs.name, st.piece_count, ef.ordinal
     """, (origin_hint,)):
-        b = _buff(raw_type, raw_target, bonus_type, value, priorities)
-        if b:
+        for b in _buffs(raw_type, raw_target, bonus_type, value, priorities):
             sets[set_name][piece_count].append(b)
     return sets
 
@@ -411,7 +402,7 @@ def parse_sets(catalog, priorities) -> Dict[str, Dict[int, list]]:
             conn.close()
 
 
-def parse_filigrees(catalog, priorities):
+def parse_filigrees(catalog, priorities, wanted_filigree_names=None):
     conn = catalog if isinstance(catalog, sqlite3.Connection) else connect(catalog)
     try:
         sets = _load_tiers(conn, "filigree_file", priorities)
@@ -422,14 +413,16 @@ def parse_filigrees(catalog, priorities):
             JOIN filigree_base fb ON fb.uuid = f.base_uuid
         """):
             fils[uuid_] = {'name': name, 'base_name': base_name,
-                          'set': None, 'buffs': []}
+                          'set': None, 'sets': [], 'buffs': []}
         # position = 0 only: findtext('SetBonus') parity. See module docstring.
         for fil_uuid, set_name in conn.execute("""
             SELECT fs.filigree_uuid, gs.name FROM filigree_set fs
             JOIN gear_set gs ON gs.uuid = fs.set_uuid
-            WHERE fs.position = 0
+            ORDER BY fs.position
         """):
-            fils[fil_uuid]['set'] = set_name
+            if fils[fil_uuid]['set'] is None:
+                fils[fil_uuid]['set'] = set_name
+            fils[fil_uuid]['sets'].append(set_name)
         for fil_uuid, bonus_type, value, raw_type, raw_target in conn.execute("""
             SELECT ef.source_uuid, ef.bonus_type, ef.value, s.raw_type, s.raw_target
             FROM effect ef
@@ -438,11 +431,16 @@ def parse_filigrees(catalog, priorities):
             JOIN source src ON src.uuid = ef.source_uuid AND src.kind = 'filigree'
             ORDER BY ef.source_uuid, ef.ordinal
         """):
-            b = _buff(raw_type, raw_target, bonus_type, value, priorities)
-            if b:
+            for b in _buffs(raw_type, raw_target, bonus_type, value, priorities):
                 fils[fil_uuid]['buffs'].append(b)
 
-        return [f for f in fils.values() if f['buffs']], sets
+        active_set_names = {s for s, tiers in sets.items() if any(tiers.values())}
+        cands = [
+            f for f in fils.values()
+            if f['buffs'] or any(s in active_set_names for s in f['sets']) or
+               (wanted_filigree_names and f['name'] in wanted_filigree_names)
+        ]
+        return cands, sets
     finally:
         if not isinstance(catalog, sqlite3.Connection):
             conn.close()
@@ -503,9 +501,8 @@ def resolve_equipped_items(catalog, names, priorities):
                 continue
             buffs = []
             for raw_type, raw_target, bonus_type, value in it['raw_buffs']:
-                b = _buff(raw_type, raw_target, bonus_type, value, priorities,
-                          wanted_weapon_stats=wanted_weapon_stats)
-                if b:
+                for b in _buffs(raw_type, raw_target, bonus_type, value, priorities,
+                               wanted_weapon_stats=wanted_weapon_stats):
                     buffs.append(b)
             by_name[it['name']] = {
                 'name': it['name'], 'file': it['file'], 'slots': list(it['slots']),
@@ -552,9 +549,9 @@ def resolve_equipped_filigrees(catalog, names, priorities):
     """Filigrees by exact name, plus the set tiers they can activate."""
     conn = catalog if isinstance(catalog, sqlite3.Connection) else connect(catalog)
     try:
-        fils, filigree_sets = parse_filigrees(conn, priorities)
-        by_name = {f['name']: f for f in fils}
         wanted = [n for n in names if (n or '').strip()]
+        fils, filigree_sets = parse_filigrees(conn, priorities, wanted_filigree_names=wanted)
+        by_name = {f['name']: f for f in fils}
         missing = sorted({n for n in wanted if n not in by_name})
         return by_name, filigree_sets, missing
     finally:

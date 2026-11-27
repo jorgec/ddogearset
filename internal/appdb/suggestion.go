@@ -106,8 +106,8 @@ func AcceptSuggestion(db *sql.DB, buildUUID string) (int, error) {
 		`INSERT INTO gearset_slot (build_uuid, origin, slot, item_uuid, item_name)
 		 SELECT build_uuid, 'equipped', slot, item_uuid, item_name
 		   FROM gearset_slot WHERE build_uuid = ? AND origin = 'suggested'`,
-		`INSERT INTO gearset_augment (build_uuid, origin, slot, colour, augment_uuid, augment_name)
-		 SELECT build_uuid, 'equipped', slot, colour, augment_uuid, augment_name
+		`INSERT INTO gearset_augment (build_uuid, origin, slot, colour, position, augment_uuid, augment_name)
+		 SELECT build_uuid, 'equipped', slot, colour, position, augment_uuid, augment_name
 		   FROM gearset_augment WHERE build_uuid = ? AND origin = 'suggested'`,
 		`INSERT INTO gearset_filigree (build_uuid, origin, bucket, position, filigree_uuid, filigree_name)
 		 SELECT build_uuid, 'equipped', bucket, position, filigree_uuid, filigree_name
@@ -141,8 +141,14 @@ func HasSuggestion(db *sql.DB, buildUUID string) (bool, error) {
 // configures solves with (pre_equipped / pre_filled_augments /
 // pre_filled_filigrees).
 func LoadGearset(db *sql.DB, buildUUID, origin string) (map[string]interface{}, error) {
+	return LoadGearsetWithCatalog(db, nil, buildUUID, origin)
+}
+
+// LoadGearsetWithCatalog reads one node of a build's gearset, resolving stored
+// UUIDs against `catalog` when non-nil.
+func LoadGearsetWithCatalog(db *sql.DB, catalog CatalogNames, buildUUID, origin string) (map[string]interface{}, error) {
 	out := map[string]interface{}{}
-	if err := loadGearsetOrigin(db, buildUUID, origin, out); err != nil {
+	if _, err := loadGearsetOrigin(db, catalog, buildUUID, origin, out); err != nil {
 		return nil, err
 	}
 	return out, nil

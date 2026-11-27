@@ -62,8 +62,9 @@ def _collect_contributions(equipped, aug_list, fil_weapon, fil_artifact, sets):
         for k in item.get('sets', []) or []:
             piece_counts[k] += 1
     for f in list(fil_weapon) + list(fil_artifact):
-        if f.get('set'):
-            piece_counts[f['set']] += 1
+        sets_list = f.get('sets') or ([f['set']] if f.get('set') else [])
+        for s in sets_list:
+            piece_counts[s] += 1
 
     for k, tiers in sets.items():
         pieces = piece_counts.get(k, 0)

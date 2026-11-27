@@ -1,7 +1,7 @@
 <script lang="ts">
   import { resultStore, configStore, isOptimizing, hydrateConfigFromSlots, showToast,
            troveImportStore, defaultConfig, pickerSlot, alternativesSlotStore,
-           hydratedSlots } from '$lib/store';
+           hydratedSlots, hydratedFiligreeBuckets } from '$lib/store';
   import { GetAvailableItems, GetItemDetails, GetAvailableFiligrees, RecalculateGearset } from '../../../../wailsjs/go/main/App';
   import type { models, main } from '../../../../wailsjs/go/models';
   import { main as mainModels } from '../../../../wailsjs/go/models';
@@ -74,16 +74,26 @@
   $: if ($resultStore?.slots && $resultStore.slots !== hydratedSlotsRef) {
       hydratedSlotsRef = $resultStore.slots;
       const before = new Set(Object.keys($configStore.pre_equipped));
+      const beforeWeaponEmpty = !($configStore.pre_filled_filigrees?.weapon || []).some(Boolean);
+      const beforeArtifactEmpty = !($configStore.pre_filled_filigrees?.artifact || []).some(Boolean);
       const hydrated = hydrateConfigFromSlots($configStore, $resultStore.slots);
       if (hydrated) {
           $configStore.pre_equipped = hydrated.pre_equipped;
           $configStore.pre_filled_augments = hydrated.pre_filled_augments;
           $configStore.pre_filled_filigrees = hydrated.pre_filled_filigrees;
-          const added = new Set<string>();
+          const next = new Set($hydratedSlots);
           for (const slot of Object.keys(hydrated.pre_equipped)) {
-              if (!before.has(slot)) added.add(slot);
+              if (!before.has(slot)) next.add(slot);
           }
-          $hydratedSlots = added;
+          $hydratedSlots = next;
+          const nextBuckets = new Set($hydratedFiligreeBuckets);
+          if (beforeWeaponEmpty && (hydrated.pre_filled_filigrees.weapon || []).some(Boolean)) {
+              nextBuckets.add('weapon');
+          }
+          if (beforeArtifactEmpty && (hydrated.pre_filled_filigrees.artifact || []).some(Boolean)) {
+              nextBuckets.add('artifact');
+          }
+          $hydratedFiligreeBuckets = nextBuckets;
       }
   }
 
@@ -176,7 +186,7 @@
           selectedItemDetails.MinorArtifact = undefined as any;
           const baseSlot = selectedSlot.replace('_1', '').replace('_2', '');
           if ($configStore.reserved_minor_artifact_slot === baseSlot) {
-              $configStore.reserved_minor_artifact_slot = "Any";
+              $configStore.reserved_minor_artifact_slot = "";
           }
       }
   }
@@ -195,6 +205,11 @@
       if ($configStore.pre_filled_augments[selectedSlot]) {
           delete $configStore.pre_filled_augments[selectedSlot];
       }
+      if ($hydratedSlots.has(selectedSlot)) {
+          const next = new Set($hydratedSlots);
+          next.delete(selectedSlot);
+          $hydratedSlots = next;
+      }
       $resultStore.gearSet = {...$resultStore.gearSet};
       $configStore.pre_equipped = {...$configStore.pre_equipped};
       $configStore.pre_filled_augments = {...$configStore.pre_filled_augments};
@@ -207,6 +222,11 @@
       delete $configStore.pre_equipped[slot];
       if ($configStore.pre_filled_augments[slot]) {
           delete $configStore.pre_filled_augments[slot];
+      }
+      if ($hydratedSlots.has(slot)) {
+          const next = new Set($hydratedSlots);
+          next.delete(slot);
+          $hydratedSlots = next;
       }
       $resultStore.gearSet = {...$resultStore.gearSet};
       $configStore.pre_equipped = {...$configStore.pre_equipped};
@@ -348,6 +368,7 @@
       $configStore = defaultConfig();
       $resultStore = null as unknown as main.ResultPayload;
       $hydratedSlots = new Set();
+      $hydratedFiligreeBuckets = new Set();
       selectedItemDetails = null;
       selectedSlot = null;
       availableItems = [];
@@ -367,6 +388,7 @@
       $configStore.pre_filled_augments = {};
       $configStore.pre_filled_filigrees = { weapon: [], artifact: [] };
       $hydratedSlots = new Set();
+      $hydratedFiligreeBuckets = new Set();
       selectedItemDetails = null;
       selectedSlot = null;
       availableItems = [];
@@ -395,11 +417,27 @@
           // pre_filled_augments/pre_filled_filigrees from the last known
           // solved/loaded gearset for anything not already manually edited
           // this session. See docs/ENGINEERING.md "Known Issues".
+          const before = new Set(Object.keys($configStore.pre_equipped));
+          const beforeWeaponEmpty = !($configStore.pre_filled_filigrees?.weapon || []).some(Boolean);
+          const beforeArtifactEmpty = !($configStore.pre_filled_filigrees?.artifact || []).some(Boolean);
           const hydrated = hydrateConfigFromSlots($configStore, $resultStore?.slots);
           if (hydrated) {
               $configStore.pre_equipped = hydrated.pre_equipped;
               $configStore.pre_filled_augments = hydrated.pre_filled_augments;
               $configStore.pre_filled_filigrees = hydrated.pre_filled_filigrees;
+              const next = new Set($hydratedSlots);
+              for (const slot of Object.keys(hydrated.pre_equipped)) {
+                  if (!before.has(slot)) next.add(slot);
+              }
+              $hydratedSlots = next;
+              const nextBuckets = new Set($hydratedFiligreeBuckets);
+              if (beforeWeaponEmpty && (hydrated.pre_filled_filigrees.weapon || []).some(Boolean)) {
+                  nextBuckets.add('weapon');
+              }
+              if (beforeArtifactEmpty && (hydrated.pre_filled_filigrees.artifact || []).some(Boolean)) {
+                  nextBuckets.add('artifact');
+              }
+              $hydratedFiligreeBuckets = nextBuckets;
           }
           // A recalculation takes a NARROWED request, not the whole config:
           // RecalculationRequest has nowhere to put a search restriction

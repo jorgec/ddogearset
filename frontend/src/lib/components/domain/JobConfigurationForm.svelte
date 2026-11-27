@@ -13,10 +13,9 @@
   // writes into the same stat_priorities array the rest of this form already
   // uses, with no standing binding to go stale.
 
-  import { configStore, isOptimizing, resultStore, drawerOpen, showToast, troveImportStore, troveImporting, hydratedSlots } from '$lib/store';
+  import { configStore, isOptimizing, resultStore, drawerOpen, showToast, troveImportStore, troveImporting, hydratedSlots, hydratedFiligreeBuckets, hydrateConfigFromSlots } from '$lib/store';
   import { RunOptimization } from '../../../../wailsjs/go/main/App';
   import { withTimeout, solveTimeoutMs } from '$lib/services/rpc';
-  import { hydrateConfigFromSlots } from '../../store';
   import type { main } from '../../../../wailsjs/go/models';
   import { onMount } from 'svelte';
   import Accordion from '$lib/components/ui/Accordion.svelte';
@@ -85,12 +84,20 @@
               if (aug) manualAug[slot] = aug as Record<string, string>;
           }
       }
+      const manualFiligrees = {
+        weapon: $hydratedFiligreeBuckets.has('weapon')
+          ? [] as string[]
+          : ($configStore.pre_filled_filigrees?.weapon || []).filter(Boolean),
+        artifact: $hydratedFiligreeBuckets.has('artifact')
+          ? [] as string[]
+          : ($configStore.pre_filled_filigrees?.artifact || []).filter(Boolean),
+      };
       const payload = {
         ...$configStore,
         mode: 'optimize',
         pre_equipped: manualPE,
         pre_filled_augments: manualAug,
-        pre_filled_filigrees: { weapon: [] as string[], artifact: [] as string[] },
+        pre_filled_filigrees: manualFiligrees,
       };
       const result = await withTimeout(
         RunOptimization(payload as unknown as main.OptimizationPayload),
@@ -99,11 +106,28 @@
       );
       if (result.success) {
         $resultStore = result;
-        const hydrated = hydrateConfigFromSlots($configStore, result.slots);
+        const baseConfig = {
+          ...$configStore,
+          pre_equipped: manualPE,
+          pre_filled_augments: manualAug,
+          pre_filled_filigrees: manualFiligrees,
+        };
+        const hydrated = hydrateConfigFromSlots(baseConfig, result.slots);
         if (hydrated) {
             $configStore.pre_equipped = hydrated.pre_equipped;
             $configStore.pre_filled_augments = hydrated.pre_filled_augments;
             $configStore.pre_filled_filigrees = hydrated.pre_filled_filigrees;
+            $hydratedSlots = new Set(
+                Object.keys(hydrated.pre_equipped).filter((s) => !(s in manualPE))
+            );
+            const nextBuckets = new Set<'weapon' | 'artifact'>();
+            if (manualFiligrees.weapon.length === 0 && (hydrated.pre_filled_filigrees.weapon || []).some(Boolean)) {
+                nextBuckets.add('weapon');
+            }
+            if (manualFiligrees.artifact.length === 0 && (hydrated.pre_filled_filigrees.artifact || []).some(Boolean)) {
+                nextBuckets.add('artifact');
+            }
+            $hydratedFiligreeBuckets = nextBuckets;
         }
         showToast('Optimization complete.', 'success');
         // The gear sockets and vellum summary are always on screen now, so

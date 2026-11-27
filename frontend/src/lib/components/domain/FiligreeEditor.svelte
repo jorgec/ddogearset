@@ -1,6 +1,6 @@
 <script lang="ts">
-  import { configStore, resultStore, isOptimizing } from '$lib/store';
-  import { GetAvailableFiligrees, GetItemDetails } from '../../../../wailsjs/go/main/App';
+  import { configStore, resultStore, hydratedFiligreeBuckets } from '$lib/store';
+  import { GetAvailableFiligrees } from '../../../../wailsjs/go/main/App';
   import type { models, main } from '../../../../wailsjs/go/models';
 
   let editingFiligreeIdx: number | null = null;
@@ -53,6 +53,11 @@
           $configStore.pre_filled_filigrees[editingFiligreeType].push("");
       }
       $configStore.pre_filled_filigrees[editingFiligreeType][idx] = fil.Name;
+      if ($hydratedFiligreeBuckets.has(editingFiligreeType)) {
+          const next = new Set($hydratedFiligreeBuckets);
+          next.delete(editingFiligreeType);
+          $hydratedFiligreeBuckets = next;
+      }
       $configStore.pre_filled_filigrees = {...$configStore.pre_filled_filigrees};
       editingFiligreeIdx = null;
       editingFiligreeType = null;
@@ -61,6 +66,11 @@
   function clearFiligree(idx: number, type: "weapon" | "artifact") {
       if (!$configStore.pre_filled_filigrees[type]) return;
       $configStore.pre_filled_filigrees[type][idx] = "";
+      if ($hydratedFiligreeBuckets.has(type)) {
+          const next = new Set($hydratedFiligreeBuckets);
+          next.delete(type);
+          $hydratedFiligreeBuckets = next;
+      }
       $configStore.pre_filled_filigrees = {...$configStore.pre_filled_filigrees};
   }
 

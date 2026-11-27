@@ -3224,6 +3224,13 @@
       "kind": "item",
       "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
     },
+    "0614be2f-a67e-5c3e-a12a-d7a01aed1f01": {
+      "aka": [],
+      "canonical": "SpellPower\u001fGood",
+      "first_seen": "2026-11-14T00:00:00Z",
+      "kind": "stat",
+      "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
+    },
     "06159cb5-403b-5292-b24d-755781749929": {
       "aka": [],
       "canonical": "Longbow of the Undying Age",
@@ -6143,6 +6150,13 @@
       "canonical": "Legendary Unbreakable Stormreach Guardian's Helm",
       "first_seen": "2026-08-11T00:00:00Z",
       "kind": "item",
+      "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
+    },
+    "0b5fb06a-5fc2-52f3-99a2-329b8ea9dd05": {
+      "aka": [],
+      "canonical": "SpellCriticalDamage\u001fUntyped",
+      "first_seen": "2026-11-14T00:00:00Z",
+      "kind": "stat",
       "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
     },
     "0b6438e2-1e9c-51ab-913a-cfb8a3403975": {
@@ -14102,6 +14116,13 @@
       "canonical": "Legendary Bracers of Order and Chaos",
       "first_seen": "2026-08-11T00:00:00Z",
       "kind": "item",
+      "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
+    },
+    "1a4f0900-aa57-5571-868e-e740b167d479": {
+      "aka": [],
+      "canonical": "SpellLore\u001fGood",
+      "first_seen": "2026-11-14T00:00:00Z",
+      "kind": "stat",
       "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
     },
     "1a52c8cc-5139-5bfe-9886-28fb47194edd": {
@@ -24238,6 +24259,13 @@
       "kind": "item_family",
       "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
     },
+    "2d0e0ad4-42c2-5213-bd6d-e987c4f203d4": {
+      "aka": [],
+      "canonical": "Power of the Flames of Darkness\u001f",
+      "first_seen": "2026-11-14T00:00:00Z",
+      "kind": "stat",
+      "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
+    },
     "2d0e3583-88c2-5871-b7be-ecb421275315": {
       "aka": [],
       "canonical": "Legendary Green Steel Repeating Light Crossbow",
@@ -32417,6 +32445,13 @@
       "kind": "item_family",
       "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
     },
+    "3c4fe460-fe5a-5efa-aa99-8b67c3c16f62": {
+      "aka": [],
+      "canonical": "SpellCriticalDamage\u001fGood",
+      "first_seen": "2026-11-14T00:00:00Z",
+      "kind": "stat",
+      "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
+    },
     "3c55979a-2c76-5e84-85d4-e0c89f70b744": {
       "aka": [],
       "canonical": "Docent of Quickening",
@@ -33269,6 +33304,13 @@
       "canonical": "Shortsword of the Undying Age",
       "first_seen": "2026-08-11T00:00:00Z",
       "kind": "item_family",
+      "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
+    },
+    "3dbec4fa-4ac2-5588-942f-cd2f0513d5c5": {
+      "aka": [],
+      "canonical": "SpellPower\u001fPhysical",
+      "first_seen": "2026-11-14T00:00:00Z",
+      "kind": "stat",
       "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
     },
     "3dc0c5b9-6eda-588d-a250-9904e1f4c63a": {
@@ -34904,6 +34946,13 @@
       "canonical": "Topaz of Spell Focus: Abjuration\u001fYellow",
       "first_seen": "2026-08-11T00:00:00Z",
       "kind": "augment",
+      "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
+    },
+    "40acdd29-756e-5d6f-a6ff-698baf2f7628": {
+      "aka": [],
+      "canonical": "SpellCriticalDamage\u001fRust",
+      "first_seen": "2026-11-14T00:00:00Z",
+      "kind": "stat",
       "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
     },
     "40b052de-404b-56d9-bfc0-f80e09792e85": {
@@ -39459,6 +39508,13 @@
       "canonical": "Pendant of Silence",
       "first_seen": "2026-08-11T00:00:00Z",
       "kind": "item",
+      "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
+    },
+    "4932a0d0-bbf5-5a9d-80b6-e0f5cc53961e": {
+      "aka": [],
+      "canonical": "SpellCriticalDamage\u001fChaos",
+      "first_seen": "2026-11-14T00:00:00Z",
+      "kind": "stat",
       "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
     },
     "49392753-c7ab-50f2-b8c0-6f1061a482d6": {
@@ -49975,6 +50031,13 @@
       "kind": "item",
       "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
     },
+    "5d49d4bf-7e58-5371-b43f-98c3c1f04e56": {
+      "aka": [],
+      "canonical": "SpellLore\u001fEvil",
+      "first_seen": "2026-11-14T00:00:00Z",
+      "kind": "stat",
+      "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
+    },
     "5d4ecbb8-3b8d-585b-bf93-4c1cd12bdeb3": {
       "aka": [],
       "canonical": "Robe of Shadow (level 16)",
@@ -52971,6 +53034,13 @@
       "canonical": "+3 Magnetism Electrified Heavy Pick",
       "first_seen": "2026-08-11T00:00:00Z",
       "kind": "item_family",
+      "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
+    },
+    "62e48f05-3258-5a15-ae19-157e795a4014": {
+      "aka": [],
+      "canonical": "SpellLore\u001fPoison",
+      "first_seen": "2026-11-14T00:00:00Z",
+      "kind": "stat",
       "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
     },
     "62ed735e-33ca-56df-91f4-ad54c535538d": {
@@ -56670,6 +56740,13 @@
       "canonical": "Eyes of Charming",
       "first_seen": "2026-08-11T00:00:00Z",
       "kind": "item",
+      "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
+    },
+    "695230cb-25e5-5d40-8318-46bd41765c0f": {
+      "aka": [],
+      "canonical": "SpellPower\u001fLawful",
+      "first_seen": "2026-11-14T00:00:00Z",
+      "kind": "stat",
       "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
     },
     "69599af1-4c20-58b6-973f-159f00457a92": {
@@ -66088,6 +66165,13 @@
       "kind": "item_family",
       "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
     },
+    "7b0448f8-3638-5add-95c9-334a74cb6482": {
+      "aka": [],
+      "canonical": "TacticalDC\u001fGeneral",
+      "first_seen": "2026-11-14T00:00:00Z",
+      "kind": "stat",
+      "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
+    },
     "7b05f3c0-d03c-51fb-bef5-4daf381b1173": {
       "aka": [],
       "canonical": "Barovian's Throwing Hammer",
@@ -67369,6 +67453,13 @@
       "canonical": "Adamantine Bracers",
       "first_seen": "2026-08-11T00:00:00Z",
       "kind": "item_family",
+      "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
+    },
+    "7d5333ec-960d-5ba8-921b-da906e8ecf56": {
+      "aka": [],
+      "canonical": "SpellLore\u001fUntyped",
+      "first_seen": "2026-11-14T00:00:00Z",
+      "kind": "stat",
       "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
     },
     "7d569001-61a5-5dab-bb43-7aa3fcd37aa2": {
@@ -69307,6 +69398,13 @@
       "kind": "item",
       "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
     },
+    "80e0e693-cf8c-5275-bbd0-4d15a34d3995": {
+      "aka": [],
+      "canonical": "SpellPower\u001fUntyped",
+      "first_seen": "2026-11-14T00:00:00Z",
+      "kind": "stat",
+      "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
+    },
     "80e52c26-46f1-57a0-ad50-e48be71285e8": {
       "aka": [],
       "canonical": "Legendary The Traveler's Guidance",
@@ -70009,6 +70107,13 @@
       "canonical": "Ring of the Buccaneer (level 12)",
       "first_seen": "2026-08-11T00:00:00Z",
       "kind": "item_family",
+      "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
+    },
+    "8238d033-7239-5e77-82f5-ce8907912a70": {
+      "aka": [],
+      "canonical": "SpellPower\u001fEvil",
+      "first_seen": "2026-11-14T00:00:00Z",
+      "kind": "stat",
       "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
     },
     "823ebc4f-28db-57c1-a1f7-f28107d9b5a9": {
@@ -73939,6 +74044,13 @@
       "kind": "augment",
       "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
     },
+    "89bcb9c9-db4c-55fa-b440-a59a423c33a1": {
+      "aka": [],
+      "canonical": "SpellPower\u001fChaos",
+      "first_seen": "2026-11-14T00:00:00Z",
+      "kind": "stat",
+      "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
+    },
     "89c97d9a-198b-565c-9e52-4357d3ea4255": {
       "aka": [],
       "canonical": "Decorated Bracers",
@@ -76496,6 +76608,13 @@
       "canonical": "Scorched Club",
       "first_seen": "2026-08-11T00:00:00Z",
       "kind": "item_family",
+      "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
+    },
+    "8ea50964-7e71-5d38-a794-483e39d0bf72": {
+      "aka": [],
+      "canonical": "SpellLore\u001fRust",
+      "first_seen": "2026-11-14T00:00:00Z",
+      "kind": "stat",
       "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
     },
     "8eaa9721-7866-5e26-b80d-1a17cfffbe96": {
@@ -79721,6 +79840,13 @@
       "kind": "item",
       "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
     },
+    "949b1844-afea-55b2-ae52-c2616c63b84d": {
+      "aka": [],
+      "canonical": "SpellPower\u001fRust",
+      "first_seen": "2026-11-14T00:00:00Z",
+      "kind": "stat",
+      "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
+    },
     "949c78d8-4a7a-5abe-9ff2-3ba6ce735966": {
       "aka": [],
       "canonical": "Green Steel Handwraps",
@@ -80302,6 +80428,13 @@
       "canonical": "Nightbringer's Wake",
       "first_seen": "2026-08-11T00:00:00Z",
       "kind": "item_family",
+      "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
+    },
+    "95ae8206-280b-5ed6-af30-93bd461a9c58": {
+      "aka": [],
+      "canonical": "EnergyAbsorbance\u001fGood",
+      "first_seen": "2026-11-14T00:00:00Z",
+      "kind": "stat",
       "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
     },
     "95b04d14-e66f-5684-8bbb-f85b646f422c": {
@@ -81016,6 +81149,13 @@
       "canonical": "Ethereal Throwing Dagger",
       "first_seen": "2026-08-11T00:00:00Z",
       "kind": "item",
+      "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
+    },
+    "97088b4d-e62c-55e8-9615-59b7e2c55b69": {
+      "aka": [],
+      "canonical": "SpellLore\u001fChaos",
+      "first_seen": "2026-11-14T00:00:00Z",
+      "kind": "stat",
       "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
     },
     "970d0bd3-74a5-546f-8bce-e5cc986e9c4f": {
@@ -86993,6 +87133,13 @@
       "kind": "stat",
       "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
     },
+    "a1ebae2e-bcee-5939-9608-e3a983247bd0": {
+      "aka": [],
+      "canonical": "Weapon_BaseDamage\u001fUnarmed",
+      "first_seen": "2026-11-14T00:00:00Z",
+      "kind": "stat",
+      "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
+    },
     "a1f6d203-6b3b-5f26-a766-c290414433f5": {
       "aka": [],
       "canonical": "Legendary Flamesalt Throwing Hammer",
@@ -90355,6 +90502,13 @@
       "canonical": "Bottled Fear",
       "first_seen": "2026-08-11T00:00:00Z",
       "kind": "item",
+      "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
+    },
+    "a8260b50-5671-51fd-8558-43bddf705c23": {
+      "aka": [],
+      "canonical": "SpellLore\u001fLawful",
+      "first_seen": "2026-11-14T00:00:00Z",
+      "kind": "stat",
       "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
     },
     "a82bed6d-4390-5676-a3c6-2d25911f5b8a": {
@@ -110365,6 +110519,13 @@
       "kind": "item_family",
       "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
     },
+    "cca96913-00f8-5f09-88fd-9765677f338c": {
+      "aka": [],
+      "canonical": "Frozen Storm Lore\u001f",
+      "first_seen": "2026-11-14T00:00:00Z",
+      "kind": "stat",
+      "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
+    },
     "ccabfd84-982a-5a00-9b52-f5ac2d669378": {
       "aka": [],
       "canonical": "The Cry of Battle: +2 Fortitude Saves",
@@ -111282,6 +111443,13 @@
       "canonical": "Cobalt Guard",
       "first_seen": "2026-08-11T00:00:00Z",
       "kind": "item",
+      "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
+    },
+    "ce629196-2014-5749-9918-a30c34d8a004": {
+      "aka": [],
+      "canonical": "TacticalDC\u001fVertigo",
+      "first_seen": "2026-11-14T00:00:00Z",
+      "kind": "stat",
       "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
     },
     "ce68a83c-aa77-58c8-a32d-58583f25bb2d": {
@@ -114387,6 +114555,13 @@
       "canonical": "Legendary Moment to Legendary Moment\u001fGreen",
       "first_seen": "2026-08-11T00:00:00Z",
       "kind": "augment",
+      "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
+    },
+    "d413e7c2-c059-5091-93cb-807f23126b52": {
+      "aka": [],
+      "canonical": "SpellLore\u001fPhysical",
+      "first_seen": "2026-11-14T00:00:00Z",
+      "kind": "stat",
       "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
     },
     "d4171cce-5fb9-5af3-a999-10b34333f1d7": {
@@ -126283,6 +126458,13 @@
       "kind": "item_family",
       "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
     },
+    "eadf5570-40cd-5431-9fa9-283daf9f2203": {
+      "aka": [],
+      "canonical": "SpellCriticalDamage\u001fLawful",
+      "first_seen": "2026-11-14T00:00:00Z",
+      "kind": "stat",
+      "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
+    },
     "eae15c10-fa48-58a1-a2df-e16f61b39f8c": {
       "aka": [],
       "canonical": "Aspect of Ash II\u001fAccessory Aspect II",
@@ -129988,6 +130170,13 @@
       "kind": "item_family",
       "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
     },
+    "f176b8f9-1b49-5a9f-b82a-ddbad6383594": {
+      "aka": [],
+      "canonical": "SpellCriticalDamage\u001fPhysical",
+      "first_seen": "2026-11-14T00:00:00Z",
+      "kind": "stat",
+      "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
+    },
     "f178e013-2d5d-5b95-a35b-e704c9fdc556": {
       "aka": [],
       "canonical": "Ornamented Dagger (legacy) (level 24)",
@@ -133121,6 +133310,13 @@
       "canonical": "Shining Reliquary Shortbow",
       "first_seen": "2026-08-11T00:00:00Z",
       "kind": "item",
+      "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
+    },
+    "f74a9be4-846e-5b1e-aa5d-e88571f6a69d": {
+      "aka": [],
+      "canonical": "SpellCriticalDamage\u001fEvil",
+      "first_seen": "2026-11-14T00:00:00Z",
+      "kind": "stat",
       "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
     },
     "f74ac971-d5f1-5d18-b1f4-bf284773ae57": {
@@ -136396,6 +136592,13 @@
       "canonical": "+7 Magnetism Epic Electrified Sickle",
       "first_seen": "2026-08-11T00:00:00Z",
       "kind": "item",
+      "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
+    },
+    "fd34bd96-dce8-51df-9350-47c92368008d": {
+      "aka": [],
+      "canonical": "EnergyAbsorbance\u001fEvil",
+      "first_seen": "2026-11-14T00:00:00Z",
+      "kind": "stat",
       "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
     },
     "fd36d8e6-a707-59a8-86d8-22faa4c3f3cd": {

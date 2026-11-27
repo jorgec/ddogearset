@@ -70,23 +70,37 @@ type Catalog interface {
 	FiligreeUUID(name string) (string, bool)
 }
 
+// CatalogNames resolves stored UUIDs back to the active catalog's current
+// canonical names so upstream renames heal transparently on load.
+type CatalogNames interface {
+	ItemName(uuid string) (string, bool)
+	AugmentName(uuid string) (string, bool)
+	FiligreeName(uuid string) (string, bool)
+}
+
 // SQLCatalog resolves names against a real catalog.db.
 //
 // Everything is loaded up front rather than queried per name: an import
 // resolves on the order of 60 names per file, and one pass over three small
 // tables beats 60 round trips through the driver.
 type SQLCatalog struct {
-	items     map[string]string
-	augments  map[string]string // name \x1f colour
-	filigrees map[string]string
+	items           map[string]string
+	augments        map[string]string // name \x1f colour
+	filigrees       map[string]string
+	itemsByUUID     map[string]string
+	augmentsByUUID  map[string]string
+	filigreesByUUID map[string]string
 }
 
-// NewSQLCatalog reads the name→uuid maps out of an open catalog.db.
+// NewSQLCatalog reads the name→uuid and uuid→name maps out of an open catalog.db.
 func NewSQLCatalog(catalog *sql.DB) (*SQLCatalog, error) {
 	c := &SQLCatalog{
-		items:     map[string]string{},
-		augments:  map[string]string{},
-		filigrees: map[string]string{},
+		items:           map[string]string{},
+		augments:        map[string]string{},
+		filigrees:       map[string]string{},
+		itemsByUUID:     map[string]string{},
+		augmentsByUUID:  map[string]string{},
+		filigreesByUUID: map[string]string{},
 	}
 	load := func(query string, into func(cols []string)) error {
 		rows, err := catalog.Query(query)
@@ -114,6 +128,7 @@ func NewSQLCatalog(catalog *sql.DB) (*SQLCatalog, error) {
 
 	if err := load("SELECT name, uuid FROM item", func(c2 []string) {
 		c.items[normalizeName(c2[0])] = c2[1]
+		c.itemsByUUID[c2[1]] = c2[0]
 	}); err != nil {
 		return nil, fmt.Errorf("loading item names: %w", err)
 	}
@@ -122,11 +137,13 @@ func NewSQLCatalog(catalog *sql.DB) (*SQLCatalog, error) {
 	// etl/transform.py's augment section).
 	if err := load("SELECT name, colour, uuid FROM augment", func(c2 []string) {
 		c.augments[augmentKey(c2[0], c2[1])] = c2[2]
+		c.augmentsByUUID[c2[2]] = c2[0]
 	}); err != nil {
 		return nil, fmt.Errorf("loading augment names: %w", err)
 	}
 	if err := load("SELECT name, uuid FROM filigree", func(c2 []string) {
 		c.filigrees[normalizeName(c2[0])] = c2[1]
+		c.filigreesByUUID[c2[1]] = c2[0]
 	}); err != nil {
 		return nil, fmt.Errorf("loading filigree names: %w", err)
 	}
@@ -174,6 +191,21 @@ func (c *SQLCatalog) AugmentUUID(name, colour string) (string, bool) {
 
 func (c *SQLCatalog) FiligreeUUID(name string) (string, bool) {
 	v, ok := c.filigrees[normalizeName(name)]
+	return v, ok
+}
+
+func (c *SQLCatalog) ItemName(uuid string) (string, bool) {
+	v, ok := c.itemsByUUID[uuid]
+	return v, ok
+}
+
+func (c *SQLCatalog) AugmentName(uuid string) (string, bool) {
+	v, ok := c.augmentsByUUID[uuid]
+	return v, ok
+}
+
+func (c *SQLCatalog) FiligreeName(uuid string) (string, bool) {
+	v, ok := c.filigreesByUUID[uuid]
 	return v, ok
 }
 
@@ -304,14 +336,41 @@ func writeBuild(tx *sql.Tx, catalog Catalog, saved savedGearset,
 		fileAppVersion = "unknown"
 	}
 
+	gearPref := stringOr(cfg, "gear_preference", "balanced")
+	if strings.TrimSpace(gearPref) == "" {
+		gearPref = "balanced"
+	}
+
 	_, err := tx.Exec(`
 		INSERT INTO build (uuid, name, created_at, updated_at, app_version,
 			imported_from, max_level, build_type, weapon_style, offhand_style,
 			weapon_damage_type, swashbuckling, runearm_use, armor_restriction,
 			reserved_minor_artifact_slot, minor_artifact_filigree_slots,
 			is_dino_artifact, exclude_gem_of_many_facets, raid_item_limit,
-			caster_restrict_weapon_families, max_search_time)
-		VALUES (?,?,?,?,?, ?,?,?,?,?, ?,?,?,?, ?,?, ?,?,?, ?,?)`,
+			caster_restrict_weapon_families, max_search_time,
+			maximize_colorless_first, gear_preference)
+		VALUES (?,?,?,?,?, ?,?,?,?,?, ?,?,?,?, ?,?, ?,?,?, ?,?, ?,?)
+		ON CONFLICT(uuid) DO UPDATE SET
+			name = excluded.name,
+			updated_at = excluded.updated_at,
+			app_version = excluded.app_version,
+			max_level = excluded.max_level,
+			build_type = excluded.build_type,
+			weapon_style = excluded.weapon_style,
+			offhand_style = excluded.offhand_style,
+			weapon_damage_type = excluded.weapon_damage_type,
+			swashbuckling = excluded.swashbuckling,
+			runearm_use = excluded.runearm_use,
+			armor_restriction = excluded.armor_restriction,
+			reserved_minor_artifact_slot = excluded.reserved_minor_artifact_slot,
+			minor_artifact_filigree_slots = excluded.minor_artifact_filigree_slots,
+			is_dino_artifact = excluded.is_dino_artifact,
+			exclude_gem_of_many_facets = excluded.exclude_gem_of_many_facets,
+			raid_item_limit = excluded.raid_item_limit,
+			caster_restrict_weapon_families = excluded.caster_restrict_weapon_families,
+			max_search_time = excluded.max_search_time,
+			maximize_colorless_first = excluded.maximize_colorless_first,
+			gear_preference = excluded.gear_preference`,
 		buildUUID, name, savedAt, savedAt, fileAppVersion,
 		importedFrom,
 		intOr(cfg, "max_level", 34), stringOr(cfg, "build_type", ""),
@@ -329,6 +388,8 @@ func writeBuild(tx *sql.Tx, catalog Catalog, saved savedGearset,
 		// file — the Go zero value would silently opt every legacy build out.
 		boolOr(cfg, "caster_restrict_weapon_families", true),
 		intOr(cfg, "max_search_time", 0),
+		boolOr(cfg, "maximize_colorless_first", false),
+		gearPref,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("inserting build: %w", err)
@@ -351,8 +412,46 @@ func writeBuild(tx *sql.Tx, catalog Catalog, saved savedGearset,
 			}
 		}
 	}
+	if err := insertChecklistOwned(tx, buildUUID, cfg); err != nil {
+		return nil, err
+	}
 
 	return insertGearset(tx, catalog, buildUUID, OriginEquipped, saved)
+}
+
+func insertChecklistOwned(tx *sql.Tx, buildUUID string, cfg map[string]interface{}) error {
+	raw, ok := cfg["checklist_owned"]
+	if !ok || raw == nil {
+		return nil
+	}
+	entries := map[string]bool{}
+	switch m := raw.(type) {
+	case map[string]bool:
+		for k, v := range m {
+			entries[k] = v
+		}
+	case map[string]interface{}:
+		for k, v := range m {
+			if b, ok := v.(bool); ok {
+				entries[k] = b
+			}
+		}
+	}
+	for _, itemName := range sortedKeys(entries) {
+		if strings.TrimSpace(itemName) == "" {
+			continue
+		}
+		owned := 0
+		if entries[itemName] {
+			owned = 1
+		}
+		if _, err := tx.Exec(
+			"INSERT INTO build_checklist_owned (build_uuid, item_name, owned) VALUES (?,?,?)",
+			buildUUID, itemName, owned); err != nil {
+			return fmt.Errorf("inserting checklist_owned %q: %w", itemName, err)
+		}
+	}
+	return nil
 }
 
 func insertPriorities(tx *sql.Tx, buildUUID string, cfg map[string]interface{}) error {
@@ -470,29 +569,70 @@ func insertGearset(tx *sql.Tx, catalog Catalog, buildUUID, origin string, saved 
 	return orphans, nil
 }
 
+func collectSlotAugments(perSlot map[string]map[string][]string, slot string, raw interface{}) {
+	switch v := raw.(type) {
+	case map[string]interface{}:
+		for colour, val := range v {
+			switch a := val.(type) {
+			case string:
+				if a != "" {
+					appendNested(perSlot, slot, colour, a)
+				}
+			case []interface{}:
+				for _, elem := range a {
+					if s, _ := elem.(string); s != "" {
+						appendNested(perSlot, slot, colour, s)
+					}
+				}
+			case []string:
+				for _, s := range a {
+					if s != "" {
+						appendNested(perSlot, slot, colour, s)
+					}
+				}
+			}
+		}
+	case map[string]string:
+		for colour, s := range v {
+			if s != "" {
+				appendNested(perSlot, slot, colour, s)
+			}
+		}
+	case []interface{}:
+		for _, name := range v {
+			if s, _ := name.(string); s != "" {
+				appendNested(perSlot, slot, "", s)
+			}
+		}
+	case []string:
+		for _, s := range v {
+			if s != "" {
+				appendNested(perSlot, slot, "", s)
+			}
+		}
+	}
+}
+
 func insertAugments(tx *sql.Tx, catalog Catalog, buildUUID, origin string,
 	cfg, result map[string]interface{}) ([]Orphan, error) {
 	var orphans []Orphan
 
-	// slot -> colour -> name. Older files stored a plain list of names per
-	// slot instead; solver.py normalizes both shapes and so does this — a
-	// listed augment has no recorded colour, which AugmentUUID's unique-name
-	// fallback handles.
-	perSlot := map[string]map[string]string{}
-	for slot, raw := range mapOf(cfg, "pre_filled_augments") {
-		switch v := raw.(type) {
-		case map[string]interface{}:
-			for colour, name := range v {
-				if s, _ := name.(string); s != "" {
-					setNested(perSlot, slot, colour, s)
-				}
-			}
-		case []interface{}:
-			for _, name := range v {
-				if s, _ := name.(string); s != "" {
-					setNested(perSlot, slot, "", s)
-				}
-			}
+	// slot -> colour -> []name. Older files stored a plain list of names per
+	// slot instead; modern configs may store either a single name string or a
+	// list of names when multiple slots share a colour.
+	perSlot := map[string]map[string][]string{}
+	switch rawAugs := cfg["pre_filled_augments"].(type) {
+	case map[string]interface{}:
+		for slot, raw := range rawAugs {
+			collectSlotAugments(perSlot, slot, raw)
+		}
+	case map[string]map[string]interface{}:
+		for slot, raw := range rawAugs {
+			collectSlotAugments(perSlot, slot, raw)
+		}
+	case map[string]map[string]string:
+		for slot, raw := range rawAugs {
+			collectSlotAugments(perSlot, slot, raw)
 		}
 	}
 	if len(perSlot) == 0 {
@@ -504,32 +644,35 @@ func insertAugments(tx *sql.Tx, catalog Catalog, buildUUID, origin string,
 				name, _ := am["name"].(string)
 				colour, _ := am["color"].(string)
 				if name != "" {
-					setNested(perSlot, slot, colour, name)
+					appendNested(perSlot, slot, colour, name)
 				}
 			}
 		}
 	}
 
-	for _, slot := range sortedKeys2(perSlot) {
+	for _, slot := range sortedKeys(perSlot) {
 		for _, colour := range sortedKeys(perSlot[slot]) {
-			name := perSlot[slot][colour]
-			augUUID, ok := catalog.AugmentUUID(name, colour)
-			if !ok {
-				detail := "no augment of this name in the catalog"
-				if colour != "" {
-					detail = fmt.Sprintf("no augment %q in a %q slot", name, colour)
+			position := 0
+			for _, name := range perSlot[slot][colour] {
+				augUUID, ok := catalog.AugmentUUID(name, colour)
+				if !ok {
+					detail := "no augment of this name in the catalog"
+					if colour != "" {
+						detail = fmt.Sprintf("no augment %q in a %q slot", name, colour)
+					}
+					orphans = append(orphans, Orphan{Kind: "augment", Slot: slot, Name: name, Detail: detail})
+					if err := recordOrphan(tx, buildUUID, "augment", slot, name, detail); err != nil {
+						return nil, err
+					}
+					continue
 				}
-				orphans = append(orphans, Orphan{Kind: "augment", Slot: slot, Name: name, Detail: detail})
-				if err := recordOrphan(tx, buildUUID, "augment", slot, name, detail); err != nil {
-					return nil, err
+				if _, err := tx.Exec(`INSERT INTO gearset_augment
+					(build_uuid, origin, slot, colour, position, augment_uuid, augment_name)
+					VALUES (?,?,?,?,?,?,?)`,
+					buildUUID, origin, slot, colour, position, augUUID, name); err != nil {
+					return nil, fmt.Errorf("inserting augment %s/%s: %w", slot, name, err)
 				}
-				continue
-			}
-			if _, err := tx.Exec(`INSERT OR IGNORE INTO gearset_augment
-				(build_uuid, origin, slot, colour, augment_uuid, augment_name)
-				VALUES (?,?,?,?,?,?)`,
-				buildUUID, origin, slot, colour, augUUID, name); err != nil {
-				return nil, fmt.Errorf("inserting augment %s/%s: %w", slot, name, err)
+				position++
 			}
 		}
 	}
@@ -637,14 +780,21 @@ func stringList(m map[string]interface{}, key string) []string {
 }
 
 func stringSlice(raw interface{}) []string {
-	list, _ := raw.([]interface{})
-	out := make([]string, 0, len(list))
-	for _, v := range list {
-		if s, ok := v.(string); ok {
-			out = append(out, s)
+	switch list := raw.(type) {
+	case []string:
+		out := make([]string, len(list))
+		copy(out, list)
+		return out
+	case []interface{}:
+		out := make([]string, 0, len(list))
+		for _, v := range list {
+			if s, ok := v.(string); ok {
+				out = append(out, s)
+			}
 		}
+		return out
 	}
-	return out
+	return nil
 }
 
 func mapOf(m map[string]interface{}, key string) map[string]interface{} {
@@ -656,6 +806,13 @@ func mapOf(m map[string]interface{}, key string) map[string]interface{} {
 }
 
 func stringMap(m map[string]interface{}, key string) map[string]string {
+	if typed, ok := m[key].(map[string]string); ok {
+		out := make(map[string]string, len(typed))
+		for k, v := range typed {
+			out[k] = v
+		}
+		return out
+	}
 	out := map[string]string{}
 	for k, v := range mapOf(m, key) {
 		if s, ok := v.(string); ok {
@@ -665,26 +822,17 @@ func stringMap(m map[string]interface{}, key string) map[string]string {
 	return out
 }
 
-func setNested(m map[string]map[string]string, outer, inner, value string) {
+func appendNested(m map[string]map[string][]string, outer, inner, value string) {
 	if m[outer] == nil {
-		m[outer] = map[string]string{}
+		m[outer] = map[string][]string{}
 	}
-	m[outer][inner] = value
+	m[outer][inner] = append(m[outer][inner], value)
 }
 
 // Map iteration order is random in Go, and these drive INSERT order. Sorting
 // keeps an import of the same file byte-identical across runs, which is what
 // makes "importing twice changes nothing" checkable rather than merely likely.
-func sortedKeys(m map[string]string) []string {
-	out := make([]string, 0, len(m))
-	for k := range m {
-		out = append(out, k)
-	}
-	sort.Strings(out)
-	return out
-}
-
-func sortedKeys2(m map[string]map[string]string) []string {
+func sortedKeys[V any](m map[string]V) []string {
 	out := make([]string, 0, len(m))
 	for k := range m {
 		out = append(out, k)

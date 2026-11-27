@@ -22,8 +22,9 @@ from optimizer import PriorityEntry
 # fixtures / helpers
 # ---------------------------------------------------------------------------
 
-def make_item(name, slots, buffs, sets=None, augments=None, minor=False, ml=34):
-    return {
+def make_item(name, slots, buffs, sets=None, augments=None, minor=False, ml=34,
+              is_raid=False, weapon_type=None):
+    it = {
         'name': name,
         'file': f'{name}.item',
         'slots': list(slots),
@@ -31,10 +32,13 @@ def make_item(name, slots, buffs, sets=None, augments=None, minor=False, ml=34):
         'sets': list(sets or []),
         'augments': list(augments or []),
         'minor': minor,
-        'is_raid': False,
+        'is_raid': is_raid,
         'pack': None,
         'ml': ml,
     }
+    if weapon_type is not None:
+        it['weapon_type'] = weapon_type
+    return it
 
 
 def make_filigree(name, buffs, set_name=None, base_name=None):
@@ -2212,3 +2216,74 @@ def test_parse_augments_never_drops_pre_filled_with_no_priority_matching_buffs()
     matches = [a for a in pre_filled if a["name"] == name]
     assert len(matches) == 1, f"expected pre-filled augment to survive with empty buffs, got {matches}"
     assert matches[0]["buffs"] == []
+
+
+def test_pre_equipped_raid_weapon_is_feasible_when_raid_item_limit_is_zero():
+    """Regression: pre-slotting a weapon with is_raid=True (including raid drops
+    or raid-ingredient craftables like Attuned Bone / Legendary Alchemical) when
+    raid_item_limit=0 used to make Max_Raid_Items (<= 0) immediately infeasible.
+    The solver must keep the user-locked weapon while still preventing any
+    OTHER raid items from being selected."""
+    items = [
+        make_item("RaidBlade", ["Weapon1"], [("A", "Enhancement", 20.0)], is_raid=True),
+        make_item("RaidHelm", ["Helmet"], [("A", "Insightful", 15.0)], is_raid=True),
+        make_item("QuestHelm", ["Helmet"], [("A", "Insightful", 10.0)], is_raid=False),
+    ]
+    entries = [PriorityEntry("A", 1, None, 0)]
+    res, _log = solve(
+        items, entries,
+        pre_equipped={"Weapon1": "RaidBlade"},
+        raid_item_limit=0,
+    )
+    assert "errorMessage" not in res
+    assert res["gearSet"]["Weapon1"] == "RaidBlade"
+    assert res["gearSet"]["Helmet"] == "QuestHelm"
+
+
+def test_pre_equipped_two_handed_weapon_overrides_require_weapon2():
+    """Regression: Caster defaults to Dual Caster (require_weapon2=True). If the
+    user pre-slots a Quarterstaff, Handwraps, Great Axe, or Bow in Weapon1, the
+    solver must not force Weapon2 == 1 (which is infeasible for Handwraps or
+    illegally equips an offhand with a 2H weapon)."""
+    for wtype in ("quarterstaff", "handwraps", "great axe", "longbow"):
+        items = [
+            make_item("TwoHandedStaff", ["Weapon1"], [("A", "Enhancement", 25.0)], weapon_type=wtype),
+            make_item("OffhandOrb", ["Weapon2"], [("A", "Insightful", 15.0)], weapon_type="orb"),
+        ]
+        entries = [PriorityEntry("A", 1, None, 0)]
+        res, _log = solve(
+            items, entries,
+            pre_equipped={"Weapon1": "TwoHandedStaff"},
+            require_weapon2=True,
+        )
+        assert "errorMessage" not in res, f"failed for {wtype}: {res}"
+        assert res["gearSet"]["Weapon1"] == "TwoHandedStaff"
+        assert "Weapon2" not in res["gearSet"]
+
+
+def test_pre_equipped_only_craftable_weapon_in_w1_does_not_starve_w2():
+    """Regression: if only one craftable weapon exists for the allowed weapon
+    types and the user pre-equips it in Weapon1, _restrict_weapon_slot_to_craftable_family
+    for Weapon2 must not restrict Weapon2 to that already-locked item (which
+    Item_Uniqueness_0 forbids from being equipped in both slots)."""
+    craftable_sceptre = make_item(
+        "Dinosaur Bone Sceptre", ["Weapon1", "Weapon2"],
+        [("A", "Enhancement", 20.0)], weapon_type="sceptre",
+        augments=["Scale (Weapon)"],
+    )
+    normal_dagger = make_item(
+        "Normal Dagger", ["Weapon1", "Weapon2"],
+        [("A", "Insightful", 10.0)], weapon_type="dagger",
+    )
+    entries = [PriorityEntry("A", 1, None, 0)]
+    res, _log = solve(
+        [craftable_sceptre, normal_dagger], entries,
+        pre_equipped={"Weapon1": "Dinosaur Bone Sceptre"},
+        require_weapon2=True,
+        weapon1_eligible_types=["sceptre", "dagger"],
+        weapon2_eligible_types=["sceptre", "dagger"],
+    )
+    assert "errorMessage" not in res
+    assert res["gearSet"]["Weapon1"] == "Dinosaur Bone Sceptre"
+    assert res["gearSet"]["Weapon2"] == "Normal Dagger"
+

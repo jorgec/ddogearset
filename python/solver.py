@@ -676,9 +676,19 @@ def main():
         resolve_weapon_lists(parsed_data)
 
     allow_gomf = not parsed_data.get('exclude_gem_of_many_facets', False)
-    art_slot_input = parsed_data.get('reserved_minor_artifact_slot', '')
+    raw_art_slot = (parsed_data.get('reserved_minor_artifact_slot') or '').strip()
+    if raw_art_slot.lower() == 'any':
+        raw_art_slot = ''
+    pre_equipped = parsed_data.get('pre_equipped', {})
+    if raw_art_slot and pre_equipped:
+        if raw_art_slot.lower() == 'ring':
+            if pre_equipped.get('Ring_1') and pre_equipped.get('Ring_2'):
+                raw_art_slot = ''
+        elif pre_equipped.get(raw_art_slot):
+            raw_art_slot = ''
+    art_slot_input = raw_art_slot
     if parsed_data.get('is_dino_artifact', False):
-        art_slot_input += ' (dino)'
+        art_slot_input = (art_slot_input + ' (dino)').strip()
     art_slots = parsed_data.get('minor_artifact_filigree_slots', 4)
     excluded_packs = parsed_data.get('excluded_packs', [])
     # docs/TROVE_INVENTORY_IMPORT_SPEC.md — None (not []) means "no
@@ -690,7 +700,6 @@ def main():
     owned_item_names_raw = parsed_data.get('owned_item_names')
     owned_item_names = set(owned_item_names_raw) if owned_item_names_raw else None
     raid_item_limit = parsed_data.get('raid_item_limit', None)
-    pre_equipped = parsed_data.get('pre_equipped', {})
     pre_filled_augments = parsed_data.get('pre_filled_augments', {})
     pre_filled_filigrees = parsed_data.get('pre_filled_filigrees', {})
     max_search_time = parsed_data.get('max_search_time', optimizer.DEFAULT_SEARCH_TIME)
@@ -704,9 +713,14 @@ def main():
     # `python solver.py` usable directly from a dev checkout with a catalog
     # built by `python -m etl` sitting at the project root, the same
     # assumption app.go's own packMappingsPath already makes.
-    catalog_db_path = os.environ.get("DDO_CATALOG_DB") or "catalog.db"
-    if not os.path.exists(catalog_db_path):
-        fail(f"Catalog not found at '{catalog_db_path}'. Set DDO_CATALOG_DB, "
+    catalog_db_path = os.environ.get("DDO_CATALOG_DB")
+    if not catalog_db_path:
+        for candidate in ("catalog.db", "bundled/darwin-arm64/catalog.db", "bundled/windows-amd64/catalog.db"):
+            if os.path.exists(candidate):
+                catalog_db_path = candidate
+                break
+    if not catalog_db_path or not os.path.exists(catalog_db_path):
+        fail(f"Catalog not found at '{catalog_db_path or 'catalog.db'}'. Set DDO_CATALOG_DB, "
              f"or build one with `python -m etl` and run from the project root "
              f"(see docs/0.5.0/00_ETL_START_HERE.md).")
     catalog_conn = catalog_source.connect(catalog_db_path)
@@ -796,6 +810,12 @@ def main():
         if mode == "alternatives":
             pre_equipped_names = list((parsed_data.get('equipped_items') or {}).values())
         items = catalog_source.parse_items(catalog_conn, cap, priority_names, armor_input, w1_list, w2_list, allow_gomf, art_slot_input, excluded_packs, pre_equipped_names, min_ml=min_ml, owned_names=pool_owned_names)
+        if pre_equipped:
+            for pe_slot, pe_name in pre_equipped.items():
+                if pe_slot in ('Weapon1', 'Weapon2') and pe_name:
+                    for it in items:
+                        if it['name'] == pe_name and pe_slot not in it['slots']:
+                            it['slots'].append(pe_slot)
         print(f"Loaded {len(items)} items")
 
         print(f"Parsing Augments (ML {min_ml}-{cap})...")
