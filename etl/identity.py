@@ -14,8 +14,12 @@ to update the registry file and render the drift report.
 from __future__ import annotations
 
 import difflib
+import gzip
 import json
+import os
 import re
+import sqlite3
+import tempfile
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -25,6 +29,8 @@ from typing import Dict, List, Optional
 # per-kind namespace below via uuid5, so those are themselves deterministic
 # and need not be hardcoded separately.
 _APP_NAMESPACE = uuid.UUID("6f9c7f2e-6b8b-4e9b-8c1a-2f7b5e9d3a11")
+
+DEFAULT_LINEAGE_ID = str(uuid.uuid5(_APP_NAMESPACE, "ddogearset:registry-lineage:v1"))
 
 NAMESPACES = {
     kind: uuid.uuid5(_APP_NAMESPACE, f"ddogearset:{kind}")
@@ -110,9 +116,11 @@ class Registry:
     version: int
     entities: Dict[str, dict]
     path: Path
+    lineage_id: str = DEFAULT_LINEAGE_ID
 
     _by_name: Dict[str, str] = field(default_factory=dict, repr=False)
     _seen_this_run: Dict[str, set] = field(default_factory=dict, repr=False)
+    _initial_serialized: Optional[str] = field(default=None, repr=False)
     new_count: int = 0
     auto_resolved_count: int = 0
     auto_resolutions: List[AutoResolution] = field(default_factory=list)
@@ -124,11 +132,24 @@ class Registry:
 
     @classmethod
     def load(cls, path: Path) -> "Registry":
+        initial_text: Optional[str] = None
         if path.exists():
-            data = json.loads(path.read_text())
+            if path.suffix == ".gz":
+                with gzip.open(path, "rt", encoding="utf-8") as fh:
+                    initial_text = fh.read()
+            else:
+                initial_text = path.read_text(encoding="utf-8")
+            data = json.loads(initial_text)
         else:
-            data = {"version": 1, "entities": {}}
-        reg = cls(version=data.get("version", 1), entities=data.get("entities", {}), path=path)
+            data = {"version": 1, "lineage_id": DEFAULT_LINEAGE_ID, "entities": {}}
+        lineage_id = data.get("lineage_id") or DEFAULT_LINEAGE_ID
+        reg = cls(
+            version=data.get("version", 1),
+            entities=data.get("entities", {}),
+            path=path,
+            lineage_id=lineage_id,
+            _initial_serialized=initial_text,
+        )
         for eid, info in reg.entities.items():
             reg._by_name[(info["kind"], info["canonical"])] = eid
             for aka in info.get("aka", []):
@@ -136,9 +157,122 @@ class Registry:
         return reg
 
     def save(self) -> None:
+        payload = {
+            "version": self.version,
+            "lineage_id": self.lineage_id,
+            "entities": self.entities,
+        }
+        serialized = json.dumps(payload, indent=2, sort_keys=True) + "\n"
+        if self.path.exists() and self._initial_serialized == serialized:
+            return
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        payload = {"version": self.version, "entities": self.entities}
-        self.path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n")
+        suffix = ".json.gz.tmp" if self.path.suffix == ".gz" else ".json.tmp"
+        fd, tmp_name = tempfile.mkstemp(dir=str(self.path.parent), suffix=suffix)
+        os.close(fd)
+        tmp_path = Path(tmp_name)
+        try:
+            if self.path.suffix == ".gz":
+                with gzip.open(tmp_path, "wt", encoding="utf-8", compresslevel=9) as fh:
+                    fh.write(serialized)
+            else:
+                tmp_path.write_text(serialized, encoding="utf-8")
+            os.replace(str(tmp_path), str(self.path))
+            self._initial_serialized = serialized
+        finally:
+            if tmp_path.exists():
+                tmp_path.unlink()
+
+    @classmethod
+    def seed_from_catalog(cls, db_path: Path, out_registry_path: Path) -> "Registry":
+        """Seed a fresh identity registry directly from an existing catalog DB (or .db.gz)."""
+        tmp_db: Optional[Path] = None
+        actual_db = db_path
+        if db_path.suffix == ".gz":
+            fd, tmp_name = tempfile.mkstemp(suffix=".db")
+            os.close(fd)
+            tmp_db = Path(tmp_name)
+            with gzip.open(db_path, "rb") as src, open(tmp_db, "wb") as dst:
+                while True:
+                    chunk = src.read(1 << 16)
+                    if not chunk:
+                        break
+                    dst.write(chunk)
+            actual_db = tmp_db
+
+        try:
+            conn = sqlite3.connect(f"file:{actual_db}?mode=ro&immutable=1", uri=True)
+            try:
+                built_at = "1970-01-01T00:00:00Z"
+                commit = ""
+                lineage_id = DEFAULT_LINEAGE_ID
+                try:
+                    row = conn.execute(
+                        "SELECT built_at, ddobuilder_commit FROM catalog_meta WHERE id = 1"
+                    ).fetchone()
+                    if row:
+                        built_at = row[0] or built_at
+                        commit = row[1] or ""
+                except sqlite3.Error:
+                    pass
+                try:
+                    row = conn.execute(
+                        "SELECT registry_lineage_id FROM catalog_meta WHERE id = 1"
+                    ).fetchone()
+                    if row and row[0]:
+                        lineage_id = row[0]
+                except sqlite3.Error:
+                    pass
+
+                entities: Dict[str, dict] = {}
+
+                def _add(kind: str, eid: str, canonical: str) -> None:
+                    entities[eid] = {
+                        "kind": kind,
+                        "canonical": canonical,
+                        "aka": [],
+                        "first_seen": built_at,
+                        "last_seen_commit": commit,
+                    }
+
+                for eid, name in conn.execute("SELECT uuid, name FROM item"):
+                    _add("item", eid, name)
+                for eid, name in conn.execute("SELECT uuid, name FROM item_family"):
+                    _add("item_family", eid, name)
+                for eid, name, colour in conn.execute("SELECT uuid, name, colour FROM augment"):
+                    _add("augment", eid, f"{name}\x1f{colour}")
+                for eid, name in conn.execute("SELECT uuid, name FROM filigree"):
+                    _add("filigree", eid, name)
+                for eid, name in conn.execute("SELECT uuid, name FROM filigree_base"):
+                    _add("filigree_base", eid, name)
+                for eid, name in conn.execute("SELECT uuid, name FROM gear_set"):
+                    _add("gear_set", eid, name)
+                for eid, set_name, pc in conn.execute(
+                    "SELECT st.uuid, gs.name, st.piece_count "
+                    "FROM set_tier st JOIN gear_set gs ON gs.uuid = st.set_uuid"
+                ):
+                    _add("set_tier", eid, f"{set_name}\x1f{pc}")
+                for eid, rtype, rtarget in conn.execute(
+                    "SELECT uuid, raw_type, raw_target FROM stat"
+                ):
+                    _add("stat", eid, f"{rtype}\x1f{rtarget or ''}")
+                for eid, name in conn.execute("SELECT uuid, name FROM quest"):
+                    _add("quest", eid, name)
+            finally:
+                conn.close()
+        finally:
+            if tmp_db is not None and tmp_db.exists():
+                tmp_db.unlink()
+
+        reg = cls(
+            version=1,
+            entities=entities,
+            path=out_registry_path,
+            lineage_id=lineage_id,
+        )
+        for eid, info in reg.entities.items():
+            reg._by_name[(info["kind"], info["canonical"])] = eid
+        reg.save()
+        return reg
 
     def resolve(self, kind: str, key: str, *, built_at: str, commit: str,
                strict: bool) -> ResolvedEntity:
@@ -150,7 +284,6 @@ class Registry:
 
         existing = self._by_name.get((kind, key))
         if existing is not None:
-            self.entities[existing]["last_seen_commit"] = commit
             return ResolvedEntity(key=key, kind=kind, entity_uuid=existing)
 
         new_uuid = str(uuid.uuid5(NAMESPACES[kind], key))

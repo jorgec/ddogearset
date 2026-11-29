@@ -2,7 +2,6 @@ package main
 
 import (
 	"os"
-	"path/filepath"
 	"testing"
 )
 
@@ -27,70 +26,45 @@ func TestLoadCaches_AgainstRealCatalog(t *testing.T) {
 
 	a := NewApp()
 	a.loadCaches("Cached")
-
-	if len(a.itemsCache) == 0 {
-		t.Fatal("itemsCache is empty — loadCaches did not populate it")
-	}
-	if len(a.augmentsCache) == 0 {
-		t.Fatal("augmentsCache is empty")
-	}
-	if len(a.filigreesCache) == 0 {
-		t.Fatal("filigreesCache is empty")
-	}
-	if len(a.setBonusCache) == 0 {
-		t.Fatal("setBonusCache is empty")
+	snap := a.catalog.Load()
+	if snap == nil {
+		t.Fatal("snapshot is nil — loadCaches did not publish it")
 	}
 
-	idx, ok := a.itemsByName["Docent of Defiance"]
+	if len(snap.Items) == 0 {
+		t.Fatal("snapshot.Items is empty — loadCaches did not populate it")
+	}
+	if len(snap.Augments) == 0 {
+		t.Fatal("snapshot.Augments is empty")
+	}
+	if len(snap.Filigrees) == 0 {
+		t.Fatal("snapshot.Filigrees is empty")
+	}
+	if len(snap.SetBonuses) == 0 {
+		t.Fatal("snapshot.SetBonuses is empty")
+	}
+
+	idx, ok := snap.ItemsByName["Docent of Defiance"]
 	if !ok {
 		t.Fatal("name index missing a known item")
 	}
-	item := a.itemsCache[idx]
+	item := snap.Items[idx]
 	if item.Description == "" {
 		t.Error("item Description empty — raw_xml unmarshal did not populate display fields")
 	}
 	if item.Armor != "Docent" {
 		t.Errorf("Armor: want %q, got %q", "Docent", item.Armor)
 	}
-	// PackID/WikiURL come from Go-side enrichment (packIDFor/wikiURLFor), run
-	// over the catalog-sourced item — confirms EnrichItemsInPlace still ran.
 	if item.WikiURL == "" {
 		t.Error("WikiURL empty — EnrichItemsInPlace did not run")
 	}
 
 	t.Logf("items=%d augments=%d filigrees=%d sets=%d",
-		len(a.itemsCache), len(a.augmentsCache), len(a.filigreesCache), len(a.setBonusCache))
+		len(snap.Items), len(snap.Augments), len(snap.Filigrees), len(snap.SetBonuses))
 }
 
-// TestPackAttributionSurvivesAForeignWorkingDirectory reproduces a real report
-// from a packaged Windows install:
-//
-//	Failed to load pack mappings, item pack attribution unavailable: open
-//	data/PackMappings.json: The system cannot find the path specified.
-//
-// InitEnrichment used to be handed "data/PackMappings.json", resolved against
-// the process's WORKING DIRECTORY — the repo root under `go run`/`wails dev`,
-// and whatever directory the OS launched the packaged app from otherwise. That
-// is why it went unnoticed here: every test in this repo runs with the repo
-// root as cwd, so the path always resolved in CI and in every local run.
-//
-// The fix embeds the file (`packMappingsJSON` in app.go) so there is no path
-// left to get wrong. This test is the one that would have caught the
-// original bug: it runs loadCaches from a directory containing nothing but
-// itself, exactly what a packaged app's launch directory looks like.
 func TestPackAttributionSurvivesAForeignWorkingDirectory(t *testing.T) {
-	catalogFile, err := filepath.Abs("bundled/darwin-arm64/catalog.db")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if p := os.Getenv(catalogEnvVar); p != "" {
-		if catalogFile, err = filepath.Abs(p); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, err := os.Stat(catalogFile); err != nil {
-		t.Skipf("no catalog at %s", catalogFile)
-	}
+	catalogFile := testCatalogPath(t)
 
 	// Absolute, taken BEFORE the chdir below — a relative catalog path would
 	// break for the same reason PackMappings.json used to, and that is not
@@ -98,14 +72,14 @@ func TestPackAttributionSurvivesAForeignWorkingDirectory(t *testing.T) {
 	t.Chdir(t.TempDir())
 
 	a := NewApp()
-	a.catalogDBPath = catalogFile
+	a.setCatalogDBPath(catalogFile)
 	a.loadCaches("Cached")
-
-	if len(a.itemsCache) == 0 {
+	snap := a.catalog.Load()
+	if snap == nil || len(snap.Items) == 0 {
 		t.Fatal("items failed to load from a non-repo-root working directory")
 	}
 	var attributed int
-	for _, it := range a.itemsCache {
+	for _, it := range snap.Items {
 		if it.PackID != "" {
 			attributed++
 		}
@@ -114,5 +88,5 @@ func TestPackAttributionSurvivesAForeignWorkingDirectory(t *testing.T) {
 		t.Fatal("every item has an empty PackID — this reproduces the Windows report")
 	}
 	t.Logf("%d of %d items carry pack attribution from a foreign working directory",
-		attributed, len(a.itemsCache))
+		attributed, len(snap.Items))
 }

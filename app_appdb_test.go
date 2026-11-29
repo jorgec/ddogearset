@@ -35,13 +35,7 @@ func realGearsetFiles(t *testing.T) []string {
 
 func realCatalog(t *testing.T) *sql.DB {
 	t.Helper()
-	path := "bundled/darwin-arm64/catalog.db"
-	if p := os.Getenv(catalogEnvVar); p != "" {
-		path = p
-	}
-	if _, err := os.Stat(path); err != nil {
-		t.Skipf("no catalog at %s", path)
-	}
+	path := testCatalogPath(t)
 	db, err := catalog.Open(path)
 	if err != nil {
 		t.Fatalf("opening catalog: %v", err)

@@ -12,7 +12,15 @@
   //          (`slotDetail`), never from us recomputing stacking rules.
 
   import { createEventDispatcher } from 'svelte';
-  import { configStore, resultStore, hydratedSlots } from '$lib/store';
+  import {
+      configStore,
+      resultStore,
+      hydratedSlots,
+      showToast,
+      equipAndLockItem,
+      toggleExcludedItem,
+      isItemExcluded,
+  } from '$lib/store';
   import type { SlotBuff, SlotDetail } from '$lib/store';
   import { fetchItem, fetchSetBonus, fetchAugment } from '$lib/services/itemCatalog';
   import { GetAvailableAugments } from '../../../../wailsjs/go/main/App';
@@ -111,35 +119,40 @@
       return !!a && !!b && a.trim().toLowerCase() === b.trim().toLowerCase();
   }
 
-  /**
-   * Cross-references one displayed buff against the buffs the solver actually
-   * credited for this source in the last solve.
-   *
-   * Returns null when there is nothing to compare against — no slotDetail, or a
-   * sub-array the current SlotDetail shape doesn't carry. That is the mandatory
-   * graceful-degradation path (§6.2), not an error: `SlotDetail.item` has no
-   * `buffs` field today, and this component must not depend on the in-flight
-   * amendment that may add one.
-   */
+  function sameOptionalText(a: string | undefined, b: string | undefined): boolean {
+      return (a ?? '').trim().toLowerCase() === (b ?? '').trim().toLowerCase();
+  }
+
   function creditFor(b: models.XMLBuff, credited: SlotBuff[] | undefined | null): Credit {
       if (!credited) return null;
-      // Match on either candidate stat name. The solver's `stat` is normalized
-      // by Python; we do not replicate that normalization (INV-1), so a
-      // non-match legitimately means "the solver never tracked this stat".
+      const value = Number(b.Value1);
+
+      const rawMatches = credited.filter(
+          c => !!c.rawType &&
+               sameStat(c.rawType, b.Type) &&
+               sameOptionalText(c.rawTarget, b.Item)
+      );
+      if (rawMatches.length > 0) {
+          const exact = rawMatches.find(
+              c => Number.isFinite(value) &&
+                   Math.abs(c.value - value) < VALUE_TOLERANCE &&
+                   sameStat(c.bonus, b.BonusType)
+          );
+          if (exact) return exact.status ?? 'counted';
+          return 'superseded';
+      }
+
+      // Fallback matcher when rawType/rawTarget are absent (e.g. augments, sets, older saves).
       const candidates = [buffLabel(b), b.Type, b.Item].filter(Boolean) as string[];
       const sameStatEntries = credited.filter(c => candidates.some(n => sameStat(n, c.stat)));
       if (sameStatEntries.length === 0) return 'not-priority';
 
-      const value = Number(b.Value1);
-      const exact = sameStatEntries.some(
+      const exact = sameStatEntries.find(
           c => Number.isFinite(value) &&
                Math.abs(c.value - value) < VALUE_TOLERANCE &&
                sameStat(c.bonus, b.BonusType)
       );
-      // The stat was tracked but this particular value/bonus-type pairing is not
-      // what got credited — DDO counts only the best source of a non-stacking
-      // bonus type, so another source won.
-      return exact ? 'counted' : 'superseded';
+      return exact ? (exact.status ?? 'counted') : 'superseded';
   }
 
   const CREDIT_LABEL: Record<Exclude<Credit, null>, string> = {
@@ -153,8 +166,7 @@
       'not-priority': 'bg-muted text-muted-foreground border-border',
   };
 
-  // SlotDetail.item has no `buffs` field in the current shape — see §6.2.
-  $: itemCreditBuffs = (slotDetail?.item as any)?.buffs as SlotBuff[] | undefined;
+  $: itemCreditBuffs = slotDetail?.item?.buffs;
 
   function augmentCreditBuffs(name: string | null): SlotBuff[] | undefined {
       if (!name) return undefined;
@@ -225,9 +237,13 @@
       return count;
   }
 
-  function getAugmentName(idx: number, color: string): string | null {
-      if (!slot || !$configStore.pre_filled_augments?.[slot]) return null;
-      const val = ($configStore.pre_filled_augments as any)[slot][color];
+  function getAugmentName(
+      idx: number,
+      color: string,
+      preFilled: Record<string, any> | undefined = $configStore.pre_filled_augments
+  ): string | null {
+      if (!slot || !preFilled?.[slot]) return null;
+      const val = preFilled[slot][color];
       if (!val) return null;
       const occ = getAugmentOccurrenceIndex(idx, color);
       if (Array.isArray(val)) return val[occ] || null;
@@ -242,8 +258,9 @@
   // like the drawer being permanently stuck on "Loading item…" even though
   // GetItemDetails had already returned successfully.
   $: if (item) {
+      const preFilled = $configStore.pre_filled_augments;
       (item.ItemAugments ?? []).forEach((aug, idx) => {
-          const name = getAugmentName(idx, aug.Type);
+          const name = getAugmentName(idx, aug.Type, preFilled);
           if (name && !requestedAugments.has(name) && !augmentCreditBuffs(name)) {
               requestedAugments.add(name);
               fetchAugment(name).then(detail => {
@@ -277,54 +294,72 @@
 
   function selectAugment(idx: number, color: string, aug: models.XMLAugment) {
       if (!slot) return;
-      if (!$configStore.pre_filled_augments[slot]) {
-          $configStore.pre_filled_augments[slot] = {};
-      }
-      const bucket = ($configStore.pre_filled_augments as any)[slot];
+      const targetSlot = slot;
       const occ = getAugmentOccurrenceIndex(idx, color);
-      const existing = bucket[color];
+      configStore.update(cfg => {
+          const prevSlot = (cfg.pre_filled_augments?.[targetSlot] ?? {}) as Record<string, any>;
+          const existing = prevSlot[color];
+          let nextVal: string | string[];
+          if (Array.isArray(existing)) {
+              const arr = [...existing];
+              arr[occ] = aug.Name;
+              nextVal = arr;
+          } else if (existing && occ > 0) {
+              const arr = [existing];
+              arr[occ] = aug.Name;
+              nextVal = arr;
+          } else if (occ > 0) {
+              const arr: string[] = [];
+              arr[occ] = aug.Name;
+              nextVal = arr;
+          } else {
+              nextVal = aug.Name;
+          }
+          cfg.pre_filled_augments = {
+              ...cfg.pre_filled_augments,
+              [targetSlot]: {
+                  ...prevSlot,
+                  [color]: nextVal,
+              },
+          };
+          return cfg;
+      });
 
-      if (Array.isArray(existing)) {
-          existing[occ] = aug.Name;
-          bucket[color] = existing;
-      } else if (existing && occ > 0) {
-          const arr = [existing];
-          arr[occ] = aug.Name;
-          bucket[color] = arr;
-      } else if (occ > 0) {
-          const arr: string[] = [];
-          arr[occ] = aug.Name;
-          bucket[color] = arr;
-      } else {
-          bucket[color] = aug.Name;
-      }
-
-      if ($hydratedSlots.has(slot)) {
+      if ($hydratedSlots.has(targetSlot)) {
           const next = new Set($hydratedSlots);
-          next.delete(slot);
+          next.delete(targetSlot);
           $hydratedSlots = next;
       }
-      $configStore.pre_filled_augments = { ...$configStore.pre_filled_augments };
       editingAugmentSlotIdx = null;
   }
 
   function clearAugment(idx: number, color: string) {
       if (!slot || !$configStore.pre_filled_augments?.[slot]) return;
-      const bucket = ($configStore.pre_filled_augments as any)[slot];
+      const targetSlot = slot;
       const occ = getAugmentOccurrenceIndex(idx, color);
-      const existing = bucket[color];
-      if (Array.isArray(existing)) {
-          existing[occ] = ''; // keep array length so later occurrences don't shift
-          bucket[color] = existing;
-      } else if (occ === 0) {
-          delete bucket[color];
-      }
-      if ($hydratedSlots.has(slot)) {
+      configStore.update(cfg => {
+          const prevSlot = cfg.pre_filled_augments?.[targetSlot] as Record<string, any> | undefined;
+          if (!prevSlot) return cfg;
+          const nextSlot = { ...prevSlot };
+          const existing = nextSlot[color];
+          if (Array.isArray(existing)) {
+              const arr = [...existing];
+              arr[occ] = ''; // keep array length so later occurrences don't shift
+              nextSlot[color] = arr;
+          } else if (occ === 0) {
+              delete nextSlot[color];
+          }
+          cfg.pre_filled_augments = {
+              ...cfg.pre_filled_augments,
+              [targetSlot]: nextSlot,
+          };
+          return cfg;
+      });
+      if ($hydratedSlots.has(targetSlot)) {
           const next = new Set($hydratedSlots);
-          next.delete(slot);
+          next.delete(targetSlot);
           $hydratedSlots = next;
       }
-      $configStore.pre_filled_augments = { ...$configStore.pre_filled_augments };
   }
 
   // --- Set bonuses --------------------------------------------------------
@@ -392,11 +427,14 @@
   }
 
   /** A conditional set only counts once we can confirm its upgrade is chosen. */
-  function conditionalIsSelected(ref: SetRef): boolean {
+  function conditionalIsSelected(
+      ref: SetRef,
+      preFilled: Record<string, any> | undefined = $configStore.pre_filled_augments
+  ): boolean {
       if (!ref.viaAugment) return true;
       if (!item) return false;
       return (item.ItemAugments ?? []).some((ia, idx) =>
-          ia.SelectedAugment === ref.viaAugment || getAugmentName(idx, ia.Type) === ref.viaAugment
+          ia.SelectedAugment === ref.viaAugment || getAugmentName(idx, ia.Type, preFilled) === ref.viaAugment
       );
   }
 
@@ -459,11 +497,33 @@
         {/if}
       </div>
 
-      <div class="flex space-x-3">
-        <button on:click={() => openWiki(item.Name)} class="inline-flex items-center justify-center rounded-md text-sm font-medium bg-primary text-primary-foreground hover:bg-primary/90 h-9 px-4 py-2 cursor-pointer transition-colors">
+      <div class="flex flex-wrap items-center gap-2">
+        <button on:click={() => item && openWiki(item.Name)} class="inline-flex items-center justify-center rounded-md text-sm font-medium bg-primary text-primary-foreground hover:bg-primary/90 h-9 px-4 py-2 cursor-pointer transition-colors">
           <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="mr-2"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>
           DDO Wiki
         </button>
+        {#if mode === 'view'}
+          {@const currentItem = item}
+          {@const excluded = isItemExcluded($configStore.excluded_items, currentItem.Name)}
+          <button
+            type="button"
+            on:click={() => {
+              const chosen = equipAndLockItem(currentItem);
+              if (chosen) {
+                showToast(`Equipped and locked ${currentItem.Name} in ${chosen.replace('_', ' ')}.`, 'success');
+              } else {
+                showToast(`No matching gear slot found for "${currentItem.Name}".`, 'error');
+              }
+            }}
+            class="inline-flex items-center justify-center rounded-md text-sm font-medium border border-carved bg-carved/70 text-vellum hover:bg-carved h-9 px-3 py-2 cursor-pointer transition-colors"
+          >Equip &amp; Lock</button>
+          <button
+            type="button"
+            on:click={() => toggleExcludedItem(currentItem.Name)}
+            class="inline-flex items-center justify-center rounded-md text-sm font-medium border h-9 px-3 py-2 cursor-pointer transition-colors
+                   {excluded ? 'border-crimson/50 bg-blood/15 text-crimson' : 'border-border text-muted-foreground hover:text-crimson hover:border-crimson/40'}"
+          >{excluded ? 'Excluded (Allow)' : 'Exclude'}</button>
+        {/if}
       </div>
     </div>
 
@@ -609,12 +669,12 @@
         </summary>
         <div class="px-3 pb-3 space-y-3">
           {#each item.ItemAugments as aug, idx}
-            {@const socketed = getAugmentName(idx, aug.Type)}
+            {@const socketed = getAugmentName(idx, aug.Type, $configStore.pre_filled_augments)}
             <div class="flex flex-col space-y-1">
               <div class="flex justify-between items-center text-sm font-medium">
                 <span>{aug.Type} Slot</span>
                 {#if socketed && mode === 'edit' && slot}
-                  <button class="text-xs text-destructive hover:underline" on:click={() => clearAugment(idx, aug.Type)}>Remove</button>
+                  <button class="text-xs text-crimson hover:underline" on:click={() => clearAugment(idx, aug.Type)}>Remove</button>
                 {/if}
               </div>
 
@@ -667,7 +727,21 @@
               <!-- Socketed augment detail: solver-credited buffs when the last
                    solve knows about it, otherwise the catalog's own effects. -->
               {#if socketed}
+                {@const slotMeta = slotDetail?.augments?.find((a) => a.name === socketed)}
                 {@const credited = augmentCreditBuffs(socketed)}
+                {#if slotMeta?.isInline || slotMeta?.suppressSetBonus || (slotMeta?.sets && slotMeta.sets.length > 0)}
+                  <div class="flex flex-wrap gap-1 pt-0.5">
+                    {#if slotMeta.isInline}
+                      <span class="rounded border border-arcane/50 bg-arcane/15 px-1.5 py-0.5 text-[10px] text-arcane">Craftable Inline</span>
+                    {/if}
+                    {#if slotMeta.suppressSetBonus}
+                      <span class="rounded border border-gold/50 bg-gold/15 px-1.5 py-0.5 text-[10px] text-gold">Suppresses Item Native Set</span>
+                    {/if}
+                    {#if slotMeta.sets?.length}
+                      <span class="rounded border border-vitality/40 bg-vitality/10 px-1.5 py-0.5 text-[10px] text-vitality">Set: {slotMeta.sets.join(', ')}</span>
+                    {/if}
+                  </div>
+                {/if}
                 {#if credited?.length}
                   <ul class="text-xs text-muted-foreground pl-3 list-disc">
                     {#each credited as cb}
@@ -695,6 +769,11 @@
                           Grants the "{emb.SetBonus}" set &mdash; conditional, requires the "{emb.Name}" upgrade
                         </div>
                       {/if}
+                      {#if emb.GrantAugment || emb.AddAugment}
+                        <div class="text-arcane">
+                          Grants extra augment slot: {emb.GrantAugment || emb.AddAugment}
+                        </div>
+                      {/if}
                     </div>
                   {/each}
                 </div>
@@ -714,7 +793,7 @@
         <div class="px-3 pb-3 space-y-4">
           {#each setRefs as ref}
             {@const detail = setDetail[ref.name]}
-            {@const pieces = ref.viaAugment && !conditionalIsSelected(ref) ? null : equippedPieces(ref.name)}
+            {@const pieces = ref.viaAugment && !conditionalIsSelected(ref, $configStore.pre_filled_augments) ? null : equippedPieces(ref.name)}
             {@const maxCount = maxTierCount(detail)}
             <div>
               <div class="flex items-baseline justify-between gap-2">
@@ -726,7 +805,7 @@
               {#if ref.viaAugment}
                 <p class="text-xs text-gold">
                   Conditional &mdash; requires the "{ref.viaAugment}" upgrade
-                  {#if !conditionalIsSelected(ref)}(not currently selected){/if}
+                  {#if !conditionalIsSelected(ref, $configStore.pre_filled_augments)}(not currently selected){/if}
                 </p>
               {/if}
               {#if detail === undefined}
@@ -822,9 +901,7 @@
     {#if item.Description}
       <details class="border border-border/50 rounded">
         <summary class="cursor-pointer px-3 py-2 font-semibold select-none">Raw Description</summary>
-        <div class="px-3 pb-3 prose prose-sm dark:prose-invert max-w-none">
-          {@html item.Description}
-        </div>
+        <p class="px-3 pb-3 text-sm text-foreground/90 whitespace-pre-line">{item.Description}</p>
       </details>
     {/if}
   </div>

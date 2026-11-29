@@ -71,6 +71,10 @@ python/tests/fixtures/.snapshot_full/
 bundled/*/*.db-wal
 bundled/*/*.db-shm
 bundled/*/solver_progress.log
+bundled/*/catalog.db
+
+# Release archives written by package_release.sh
+/releases/
 
 # dist/<platform>/ is a BUILD OUTPUT, not source: each build script wipes and
 # repopulates its own subdirectory (`rm -rf "$DIST_DIR"`), so tracking it meant

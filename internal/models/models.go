@@ -82,6 +82,7 @@ type XMLEmbeddedAugment struct {
 	MinLevel     string      `xml:"MinLevel"`
 	Icon         string      `xml:"Icon"`
 	GrantAugment string      `xml:"GrantAugment"`
+	AddAugment   string      `xml:"AddAugment"`
 	SetBonus     string      `xml:"SetBonus"`
 	Effects      []XMLEffect `xml:"Effect"`
 }
@@ -158,12 +159,14 @@ type XMLAugmentsData struct {
 
 // XMLAugment represents a single augment from DDOBuilder XML
 type XMLAugment struct {
-	Name        string      `xml:"Name"`
-	Description string      `xml:"Description"`
-	Types       []string    `xml:"Type"`
-	MinLevel    int         `xml:"MinLevel"`
-	Effects     []XMLEffect `xml:"Effect"`
-	RawXML      string      `xml:",innerxml" json:"-"`
+	Name             string      `xml:"Name"`
+	Description      string      `xml:"Description"`
+	Types            []string    `xml:"Type"`
+	MinLevel         int         `xml:"MinLevel"`
+	SetBonuses       []string    `xml:"SetBonus"`
+	SuppressSetBonus *string     `xml:"SuppressSetBonus"`
+	Effects          []XMLEffect `xml:"Effect"`
+	RawXML           string      `xml:",innerxml" json:"-"`
 }
 
 type XMLFiligreeData struct {

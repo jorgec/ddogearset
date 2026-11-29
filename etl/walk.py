@@ -24,7 +24,8 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional
 
-sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parent.parent / "python"))
+if not getattr(sys, "frozen", False):
+    sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parent.parent / "python"))
 
 import parser as ddo_parser  # noqa: E402
 from rules.extract import (  # noqa: E402

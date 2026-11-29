@@ -87,7 +87,11 @@ func EnrichItem(xmlItem models.XMLItem) models.Item {
 func EnrichItemsInPlace(items []models.XMLItem) {
 	for i := range items {
 		item := &items[i]
-		item.PackID = packIDFor(item.DropLocations)
+		if ap := strings.TrimSpace(item.AdventurePack); ap != "" {
+			item.PackID = ap
+		} else {
+			item.PackID = packIDFor(item.DropLocations)
+		}
 		item.WikiURL = wikiURLFor(item.Name)
 	}
 }

@@ -19,6 +19,9 @@ var migrations = []struct {
 }{
 	{to: 2, sql: runHistoryDDL},
 	{to: 3, sql: schemaV3DDL},
+	{to: 4, sql: schemaV4DDL},
+	{to: 5, sql: schemaV5DDL},
+	{to: 6, sql: schemaV6DDL},
 }
 
 // runHistoryDDL adds run history — 0.5.1 Phase 6, schema doc §5.2.
@@ -124,6 +127,84 @@ SELECT build_uuid, origin, slot, colour, 0, augment_uuid, augment_name
 
 DROP TABLE gearset_augment;
 ALTER TABLE gearset_augment_v3 RENAME TO gearset_augment;
+`
+
+// schemaV4DDL persists per-build item exclusions and player-level Trove
+// inventory (matched items, raw item/augment names, and import metadata).
+const schemaV4DDL = `
+CREATE TABLE build_excluded_item (
+    build_uuid TEXT NOT NULL REFERENCES build(uuid) ON DELETE CASCADE,
+    item_name  TEXT NOT NULL,
+    PRIMARY KEY (build_uuid, item_name)
+) WITHOUT ROWID;
+
+ALTER TABLE owned_item ADD COLUMN character TEXT NOT NULL DEFAULT '';
+ALTER TABLE owned_item ADD COLUMN location  TEXT NOT NULL DEFAULT '';
+
+CREATE TABLE trove_owned_name (
+    name      TEXT PRIMARY KEY,
+    character TEXT NOT NULL DEFAULT '',
+    location  TEXT NOT NULL DEFAULT ''
+) WITHOUT ROWID;
+
+CREATE TABLE trove_meta (
+    id          INTEGER PRIMARY KEY CHECK (id = 1),
+    file_name   TEXT    NOT NULL,
+    total_rows  INTEGER NOT NULL,
+    imported_at TEXT    NOT NULL
+);
+`
+
+// schemaV5DDL persists player account-level owned expansion/adventure pack state
+// and per-build per-raid item allow/exclude selections.
+const schemaV5DDL = `
+CREATE TABLE account_content_pref (
+    id         INTEGER PRIMARY KEY CHECK (id = 1),
+    mode       TEXT NOT NULL DEFAULT 'all_except',
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE account_pack (
+    pack  TEXT PRIMARY KEY,
+    owned INTEGER NOT NULL
+) WITHOUT ROWID;
+
+CREATE TABLE build_raid_selection (
+    build_uuid TEXT NOT NULL REFERENCES build(uuid) ON DELETE CASCADE,
+    raid_name  TEXT NOT NULL,
+    mode       TEXT NOT NULL CHECK (mode IN ('all', 'none', 'choose')),
+    items_json TEXT NOT NULL DEFAULT '[]',
+    PRIMARY KEY (build_uuid, raid_name)
+) WITHOUT ROWID;
+`
+
+// schemaV6DDL persists Phase P3-1 itemization controls, soft acquisition
+// preferences, armor legality filters, baseline bonuses, priority min_floor,
+// and inline craftable augment provenance.
+const schemaV6DDL = `
+ALTER TABLE build ADD COLUMN armor_restrictions_json TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE build ADD COLUMN max_asf INTEGER;
+ALTER TABLE build ADD COLUMN min_max_dex INTEGER;
+ALTER TABLE build ADD COLUMN require_centered INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE build ADD COLUMN owned_preference_mode TEXT NOT NULL DEFAULT 'all';
+ALTER TABLE build ADD COLUMN unowned_item_penalty REAL NOT NULL DEFAULT 0.0;
+ALTER TABLE build ADD COLUMN raid_item_penalty REAL NOT NULL DEFAULT 0.0;
+ALTER TABLE build ADD COLUMN enable_set_augments INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE build ADD COLUMN enable_inline_augments INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE build ADD COLUMN prevent_augment_ml_bump INTEGER NOT NULL DEFAULT 0;
+
+ALTER TABLE build_priority ADD COLUMN min_floor REAL;
+ALTER TABLE gearset_augment ADD COLUMN is_inline INTEGER NOT NULL DEFAULT 0;
+
+CREATE TABLE build_baseline_bonus (
+    build_uuid TEXT    NOT NULL REFERENCES build(uuid) ON DELETE CASCADE,
+    position   INTEGER NOT NULL,
+    stat       TEXT    NOT NULL,
+    bonus_type TEXT    NOT NULL,
+    value      REAL    NOT NULL,
+    source     TEXT    NOT NULL DEFAULT '',
+    PRIMARY KEY (build_uuid, position)
+) WITHOUT ROWID;
 `
 
 // applyMigrations moves an existing app.db forward to SchemaVersion.

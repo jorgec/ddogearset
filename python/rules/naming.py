@@ -129,57 +129,125 @@ ELEMENT_SPELL_TERMS = {
                   'powerofthecreepingdust', 'power of creeping dust', 'power of the frozen thunderstorm', 'powerofthefrozendepths'],
         'lore': ['icelore', 'ice lore', 'ice spelllore', 'ice spell lore', 'frozen storm lore',
                  'creepingdustlore', 'creeping dust lore', 'frozen thunderstorm lore', 'frozendepthslore'],
+        'crit_dmg': ['iceintensity'],
     },
     'fire': {
         'power': ['combustion', 'fire spellpower', 'power of the firestorm', 'powerofthefirestorm',
                   'power of the flames of darkness', 'power of the flames of purity'],
         'lore': ['firelore', 'fire lore', 'firestorm lore', 'purifying flame lore'],
+        'crit_dmg': ['fireintensity'],
     },
     'electric': {
         'power': ['magnetism', 'electric spellpower', 'electric spell power', 'powerofthefrozenstorm', 'power of the firestorm',
                   'power of the thunderstorm', 'power of the frozen thunderstorm'],
         'lore': ['lightninglore', 'lightning lore', 'electriclore', 'frozen storm lore',
                  'firestorm lore', 'thunderstorm lore', 'frozen thunderstorm lore'],
+        'crit_dmg': ['lightningintensity'],
     },
     'acid': {
         'power': ['corrosion', 'acid spellpower', 'acid spell power', 'powerofthecreepingdust', 'poweroftheblight'],
-        'lore': ['acidlore', 'acid lore', 'earthlore', 'creepingdustlore'],
+        'lore': ['acidlore', 'acid lore', 'earthlore', 'creepingdustlore', 'blightedlore'],
+        'crit_dmg': ['acid intensity'],
+    },
+    'poison': {
+        'power': ['poison spellpower', 'poisonspellpower', 'poweroftheblight'],
+        'lore': ['poisonlore', 'poison lore', 'blightedlore'],
+        'crit_dmg': ['poison spellcriticaldamage'],
     },
     'sonic': {
         'power': ['resonance', 'sonic spellpower', 'sonic spell power', 'power of the thunderstorm', 'power of the frozen thunderstorm'],
         'lore': ['soniclore', 'sonic lore', 'musiclore', 'music lore', 'thunderstorm lore', 'frozen thunderstorm lore'],
+        'crit_dmg': ['sonicintensity'],
     },
     'positive': {
         'power': ['devotion', 'positive spellpower', 'positive spell power', 'power of the silver flame', 'powerofthedarkrestoration'],
-        'lore': ['healinglore', 'healing lore', 'positivelore', 'positive lore', 'silver flame lore'],
+        'lore': ['healinglore', 'healing lore', 'positivelore', 'positive lore', 'silver flame lore', 'darkrestorationlore', 'sacredgroundlore'],
+        'crit_dmg': ['healingintensity'],
     },
     'negative': {
         'power': ['nullification', 'negative spellpower', 'negative spell power', 'powerofthefrozendepths',
                   'power of the flames of darkness', 'powerofthedarkrestoration', 'power of the moonlit haunt'],
-        'lore': ['voidlore', 'void lore', 'nullificationlore'],
+        'lore': ['voidlore', 'void lore', 'voidlorenumeral', 'nullificationlore', 'darkrestorationlore', 'moonlit haunt lore'],
+        'crit_dmg': ['voidintensity'],
     },
     'light': {
         'power': ['radiance', 'alignment spellpower', 'light/alignment spellpower', 'light spellpower',
                   'power of the silver flame', 'power of the flames of purity'],
-        'lore': ['radiancelore', 'radiance lore', 'silver flame lore'],
+        'lore': ['radiancelore', 'radiance lore', 'light/alignment spelllore', 'silver flame lore', 'sacredgroundlore'],
+        'crit_dmg': ['light/alignment spellcriticaldamage', 'radianceintensity'],
+    },
+    'radiance': {
+        'power': ['radiance', 'alignment spellpower', 'light/alignment spellpower', 'light spellpower',
+                  'power of the silver flame', 'power of the flames of purity'],
+        'lore': ['radiancelore', 'radiance lore', 'light/alignment spelllore', 'silver flame lore', 'sacredgroundlore'],
+        'crit_dmg': ['light/alignment spellcriticaldamage', 'radianceintensity'],
+    },
+    'alignment': {
+        'power': ['alignment spellpower', 'light/alignment spellpower', 'light spellpower', 'radiance',
+                  'power of the silver flame', 'power of the flames of purity'],
+        'lore': ['light/alignment spelllore', 'radiancelore', 'radiance lore', 'silver flame lore', 'sacredgroundlore'],
+        'crit_dmg': ['light/alignment spellcriticaldamage', 'radianceintensity'],
     },
     'repair': {
         'power': ['reconstruction', 'rust spellpower', 'repair spellpower'],
         'lore': ['repairlore', 'repair lore', 'rustlore'],
+        'crit_dmg': ['repairintensity'],
+    },
+    'reconstruction': {
+        'power': ['reconstruction', 'rust spellpower', 'repair spellpower'],
+        'lore': ['repairlore', 'repair lore', 'rustlore'],
+        'crit_dmg': ['repairintensity'],
+    },
+    'rust': {
+        'power': ['rust spellpower', 'reconstruction', 'repair spellpower'],
+        'lore': ['rustlore', 'rust lore', 'repairlore'],
+        'crit_dmg': ['rust spellcriticaldamage', 'repairintensity'],
     },
     'force': {
         'power': ['impulse', 'force spellpower', 'force spell power'],
         'lore': ['kineticlore', 'kinetic lore', 'forcelore'],
+        'crit_dmg': ['kineticintensity'],
+    },
+    'impulse': {
+        'power': ['impulse', 'force spellpower', 'force spell power'],
+        'lore': ['kineticlore', 'kinetic lore', 'forcelore'],
+        'crit_dmg': ['kineticintensity'],
+    },
+    'physical': {
+        'power': ['physical spellpower', 'impulse'],
+        'lore': ['physical spelllore', 'kineticlore'],
+        'crit_dmg': ['physical spellcriticaldamage', 'kineticintensity'],
+    },
+    'good': {
+        'power': ['good spellpower'],
+        'lore': ['good spelllore'],
+        'crit_dmg': ['good spellcriticaldamage'],
+    },
+    'evil': {
+        'power': ['evil spellpower'],
+        'lore': ['evil spelllore'],
+        'crit_dmg': ['evil spellcriticaldamage'],
+    },
+    'lawful': {
+        'power': ['lawful spellpower'],
+        'lore': ['lawful spelllore'],
+        'crit_dmg': ['lawful spellcriticaldamage'],
+    },
+    'chaos': {
+        'power': ['chaos spellpower'],
+        'lore': ['chaos spelllore'],
+        'crit_dmg': ['chaos spellcriticaldamage'],
     },
 }
 
 UNIVERSAL_POWER_TERMS = [
     'potency', 'universalspellpower', 'universal spell power', 'universal spellpower',
-    'all spellpower', 'all spell power', 'spellpower all',
+    'all spellpower', 'all spell power', 'spellpower all', 'spellcastingimplement',
 ]
 UNIVERSAL_LORE_TERMS = [
     'universalspelllore', 'universal spell lore', 'universal spell crit',
     'all spelllore', 'all spell lore', 'spelllore all', 'spell lore weapon',
+    'spelllorenumeral',
 ]
 UNIVERSAL_CRIT_DMG_TERMS = [
     'universalspellcriticaldamage', 'universal spell critical damage',
@@ -187,42 +255,94 @@ UNIVERSAL_CRIT_DMG_TERMS = [
     'all spell critical damage', 'spell critical damage all',
 ]
 
+TACTICAL_PRIORITY_MARKERS = ('tactical', 'stun', 'trip', 'sunder', 'assassinate', 'combat mastery')
+
 
 def match_terms(p_clean):
     """(direct, implied) match strings for one priority."""
     direct = [p_clean, p_clean.replace(' ', '')]
     implied = []
     if p_clean == 'prr':
-        direct.extend(['physical resistance', 'physicalresistancerating'])
+        direct.extend(['physical resistance', 'physicalresistancerating',
+                       'physicalsheltering', 'physical sheltering'])
     elif p_clean == 'mrr':
-        direct.extend(['magical resistance', 'magicalresistancerating'])
-    elif p_clean == 'hamp' or p_clean == 'healing amp':
-        direct.extend(['healing amplification'])
+        direct.extend(['magical resistance', 'magicalresistancerating',
+                       'magicalsheltering', 'magical sheltering'])
+    elif p_clean in ('hamp', 'healing amp', 'healing amplification'):
+        direct.extend(['healingamplification', 'healing amplification'])
+    elif p_clean in ('negative healing amp', 'negative healing amplification', 'negative amplification'):
+        direct.extend(['negativehealingamplification', 'negativeamplification'])
+    elif p_clean in ('hp', 'hit points', 'hitpoints'):
+        direct.extend(['hitpoints', 'hit points'])
+    elif p_clean in ('all saves', 'saves'):
+        direct.extend(['all savebonus', 'parryingnumber'])
+    elif p_clean in ('armor piercing', 'fortification bypass'):
+        direct.extend(['armorpiercing', 'armor piercing', 'fortificationbypass', 'fortification bypass'])
+    elif p_clean == 'melee alacrity':
+        direct.extend(['weapon_alacrity', 'melee weaponalacrityclass'])
+    elif p_clean == 'ranged alacrity':
+        direct.extend(['weapon_alacrity', 'ranged weaponalacrityclass'])
+    elif p_clean == 'spell points':
+        direct.extend(['wizardrynumber', 'wizardry'])
+    elif p_clean in ('stun', 'stunning'):
+        direct.extend(['stunning', 'stun tacticaldc'])
+        implied.extend(['combatmastery', 'combat mastery'])
+    elif p_clean in ('trip', 'vertigo'):
+        direct.extend(['vertigo', 'trip tacticaldc'])
+        implied.extend(['combatmastery', 'combat mastery'])
+    elif p_clean in ('sunder', 'shatter'):
+        direct.extend(['shatter', 'sunder tacticaldc'])
+        implied.extend(['combatmastery', 'combat mastery'])
+    elif p_clean == 'tactical dc':
+        direct.extend(['combatmastery', 'combat mastery', 'all tacticaldc'])
+    elif p_clean == 'sneak attack attack':
+        direct.extend(['sneakattackattack', 'deception', 'sneak attack'])
 
     if 'spell power' in p_clean or 'spellpower' in p_clean:
         direct.append(p_clean.replace('spell power', 'spellpower'))
         ele = p_clean.replace('spell power', '').replace('spellpower', '').strip()
         if ele in ELEMENT_SPELL_TERMS and 'power' in ELEMENT_SPELL_TERMS[ele]:
             direct.extend(ELEMENT_SPELL_TERMS[ele]['power'])
-        implied.extend(UNIVERSAL_POWER_TERMS)
+        if ele in ('all', 'universal', 'universal spell'):
+            direct.extend(UNIVERSAL_POWER_TERMS)
+        else:
+            implied.extend(UNIVERSAL_POWER_TERMS)
     if 'spell crit chance' in p_clean or 'spell lore' in p_clean or 'spelllore' in p_clean:
         ele = p_clean.replace('spell crit chance', '').replace('spell lore', '').replace('spelllore', '').strip()
         direct.append(f"{ele} spelllore")
         direct.append(f"{ele} spell lore")
         if ele in ELEMENT_SPELL_TERMS and 'lore' in ELEMENT_SPELL_TERMS[ele]:
             direct.extend(ELEMENT_SPELL_TERMS[ele]['lore'])
-        implied.extend(UNIVERSAL_LORE_TERMS)
+        if ele in ('all', 'universal', 'universal spell'):
+            direct.extend(UNIVERSAL_LORE_TERMS)
+        else:
+            implied.extend(UNIVERSAL_LORE_TERMS)
     if 'spell crit damage' in p_clean or 'spell critical damage' in p_clean or 'spellcriticaldamage' in p_clean:
         ele = p_clean.replace('spell crit damage', '').replace('spell critical damage', '').replace('spellcriticaldamage', '').strip()
         direct.append(f"{ele} spellcriticaldamage")
         direct.append(f"{ele} spell critical damage")
-        implied.extend(UNIVERSAL_CRIT_DMG_TERMS)
-    if 'dc' in p_clean or 'focus' in p_clean:
+        if ele in ELEMENT_SPELL_TERMS and 'crit_dmg' in ELEMENT_SPELL_TERMS[ele]:
+            direct.extend(ELEMENT_SPELL_TERMS[ele]['crit_dmg'])
+        if ele in ('all', 'universal', 'universal spell'):
+            direct.extend(UNIVERSAL_CRIT_DMG_TERMS)
+        else:
+            implied.extend(UNIVERSAL_CRIT_DMG_TERMS)
+
+    wants_tactical = any(m in p_clean for m in TACTICAL_PRIORITY_MARKERS)
+    if not wants_tactical and ('dc' in p_clean or 'focus' in p_clean):
         school = p_clean.replace('dc', '').replace('focus', '').replace('spell', '').strip()
-        direct.append(f"{school} spellfocus")
-        direct.append(f"{school} spell focus")
-        implied.append("spell focus mastery")
-        implied.append("spellfocusmastery")
+        if school and school not in ('mastery', 'all', 'universal'):
+            direct.extend([
+                f"{school} spellfocus",
+                f"{school} spell focus",
+                f"{school} schoolfocusnumber",
+                f"{school} spelldc",
+            ])
+        universal_dc = ['spell focus mastery', 'spellfocusmastery', 'all spelldc', 'spellfocus', 'spellfocusnumber']
+        if p_clean in ('spell focus mastery', 'spellfocusmastery', 'all spelldc', 'universal spelldc'):
+            direct.extend(universal_dc)
+        else:
+            implied.extend(universal_dc)
     return direct, implied
 
 
@@ -250,6 +370,13 @@ def normalize_all_stat_names(typ, item, desc, priorities, bonus_type=None):
     is_amp_buff = 'amplification' in typ
     is_defense_buff = 'resistance' in typ or 'absorption' in typ
     is_attunement_buff = 'attunement' in typ
+    is_mrr_cap = 'mrrcap' in typ
+    is_fort_bypass = 'fortificationbypass' in typ or 'armorpiercing' in typ
+    is_dodge_cap = 'dodgecap' in typ
+    is_dodge_bypass = 'dodgebypass' in typ
+    is_neg_amp = 'negativehealingamplification' in typ or 'negativeamplification' in typ
+    is_hp_pct = 'hitpointspercent' in typ
+    is_universal_spell_lore = (typ == 'spelllore' and item in ('', 'iii', 'vi'))
 
     combined = f"{item} {typ} {desc}".lower()
 
@@ -268,6 +395,18 @@ def normalize_all_stat_names(typ, item, desc, priorities, bonus_type=None):
         if is_skill_buff and not _priority_wants_skill(p_clean):
             continue
         if is_hireling_buff and 'hireling' not in p_clean:
+            continue
+        if is_mrr_cap and 'cap' not in p_clean:
+            continue
+        if is_fort_bypass and 'bypass' not in p_clean and 'piercing' not in p_clean:
+            continue
+        if is_dodge_cap and 'cap' not in p_clean:
+            continue
+        if is_dodge_bypass and 'bypass' not in p_clean:
+            continue
+        if is_neg_amp and 'negative' not in p_clean:
+            continue
+        if is_hp_pct and 'percent' not in p_clean and '%' not in p_clean:
             continue
 
         wants_spellpower = ('spell power' in p_clean or 'spellpower' in p_clean)
@@ -290,6 +429,21 @@ def normalize_all_stat_names(typ, item, desc, priorities, bonus_type=None):
         if wants_lore and (is_crit_dmg_buff or is_amp_buff or is_defense_buff or is_attunement_buff):
             continue
         if wants_crit_dmg and (is_lore_buff or is_amp_buff or is_defense_buff or is_attunement_buff):
+            continue
+
+        if wants_lore and is_universal_spell_lore:
+            if p_clean in ('all spelllore', 'all spell lore', 'universal spelllore', 'universal spell lore'):
+                direct_matches.append(p_base)
+            else:
+                implied_matches.append(p_base)
+            continue
+
+        if p_clean in ('prr', 'mrr') and typ == 'sheltering':
+            direct_matches.append(p_base)
+            continue
+
+        if p_clean in ('all saves', 'saves') and typ == 'resistance' and not item:
+            direct_matches.append(p_base)
             continue
 
         direct, implied = match_terms(p_clean)

@@ -26,6 +26,7 @@ func sampleConfig() map[string]interface{} {
 		"exclude_gem_of_many_facets":      true,
 		"caster_restrict_weapon_families": true,
 		"excluded_packs":                  []interface{}{"Some Pack", "Another Pack"},
+		"excluded_items":                  []interface{}{"Legendary Bloodstone", "Epic Thornlord"},
 		"caster_spellpowers":              []interface{}{"Force"},
 		"caster_schools":                  []interface{}{"Evocation"},
 		"stat_priorities": []interface{}{
@@ -77,6 +78,9 @@ func TestSaveThenLoadRoundTripsTheConfiguration(t *testing.T) {
 
 	if got := cfg["excluded_packs"].([]string); len(got) != 2 {
 		t.Errorf("excluded_packs = %v", got)
+	}
+	if got := cfg["excluded_items"].([]string); len(got) != 2 || got[0] != "Epic Thornlord" || got[1] != "Legendary Bloodstone" {
+		t.Errorf("excluded_items = %v", got)
 	}
 	if got := cfg["caster_spellpowers"].([]string); len(got) != 1 || got[0] != "Force" {
 		t.Errorf("caster_spellpowers = %v", got)

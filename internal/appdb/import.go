@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/xml"
 	"fmt"
 	"os"
 	"sort"
@@ -78,6 +79,12 @@ type CatalogNames interface {
 	FiligreeName(uuid string) (string, bool)
 }
 
+// InlineAugmentLookup resolves item-embedded <ItemAugment><Augment> choices
+// stored in item XML rather than the generic `augment` table.
+type InlineAugmentLookup interface {
+	HasInlineAugment(itemName, slotType, choiceName string) bool
+}
+
 // SQLCatalog resolves names against a real catalog.db.
 //
 // Everything is loaded up front rather than queried per name: an import
@@ -90,6 +97,7 @@ type SQLCatalog struct {
 	itemsByUUID     map[string]string
 	augmentsByUUID  map[string]string
 	filigreesByUUID map[string]string
+	inlineAugments  map[string]bool
 }
 
 // NewSQLCatalog reads the name→uuid and uuid→name maps out of an open catalog.db.
@@ -101,6 +109,7 @@ func NewSQLCatalog(catalog *sql.DB) (*SQLCatalog, error) {
 		itemsByUUID:     map[string]string{},
 		augmentsByUUID:  map[string]string{},
 		filigreesByUUID: map[string]string{},
+		inlineAugments:  map[string]bool{},
 	}
 	load := func(query string, into func(cols []string)) error {
 		rows, err := catalog.Query(query)
@@ -146,6 +155,49 @@ func NewSQLCatalog(catalog *sql.DB) (*SQLCatalog, error) {
 		c.filigreesByUUID[c2[1]] = c2[0]
 	}); err != nil {
 		return nil, fmt.Errorf("loading filigree names: %w", err)
+	}
+	var hasRawXML int
+	if err := catalog.QueryRow(
+		"SELECT COUNT(*) FROM pragma_table_info('item') WHERE name = 'raw_xml'",
+	).Scan(&hasRawXML); err == nil && hasRawXML > 0 {
+		type xmlInlineOpt struct {
+			Name string `xml:"Name"`
+		}
+		type xmlInlineSlot struct {
+			Type    string         `xml:"Type"`
+			Augments []xmlInlineOpt `xml:"Augment"`
+		}
+		type xmlInlineRoot struct {
+			ItemAugments []xmlInlineSlot `xml:"ItemAugment"`
+		}
+		rows, err := catalog.Query("SELECT name, raw_xml FROM item WHERE instr(raw_xml, '<Augment>') > 0")
+		if err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var itemName, rawXML string
+				if err := rows.Scan(&itemName, &rawXML); err != nil {
+					continue
+				}
+				var parsed xmlInlineRoot
+				if err := xml.Unmarshal([]byte("<Root>"+rawXML+"</Root>"), &parsed); err != nil {
+					continue
+				}
+				inNorm := normalizeName(itemName)
+				for _, ia := range parsed.ItemAugments {
+					stNorm := normalizeName(ia.Type)
+					for _, opt := range ia.Augments {
+						cn := normalizeName(opt.Name)
+						if cn == "" {
+							continue
+						}
+						c.inlineAugments[inNorm+"\x1f"+cn] = true
+						if stNorm != "" {
+							c.inlineAugments[inNorm+"\x1f"+stNorm+"\x1f"+cn] = true
+						}
+					}
+				}
+			}
+		}
 	}
 	return c, nil
 }
@@ -207,6 +259,20 @@ func (c *SQLCatalog) AugmentName(uuid string) (string, bool) {
 func (c *SQLCatalog) FiligreeName(uuid string) (string, bool) {
 	v, ok := c.filigreesByUUID[uuid]
 	return v, ok
+}
+
+func (c *SQLCatalog) HasInlineAugment(itemName, slotType, choiceName string) bool {
+	inNorm := normalizeName(itemName)
+	cn := normalizeName(choiceName)
+	if inNorm == "" || cn == "" {
+		return false
+	}
+	if stNorm := normalizeName(slotType); stNorm != "" {
+		if c.inlineAugments[inNorm+"\x1f"+stNorm+"\x1f"+cn] {
+			return true
+		}
+	}
+	return c.inlineAugments[inNorm+"\x1f"+cn]
 }
 
 // BuildUUIDForFile is the deterministic identity of an imported file: a v5 UUID
@@ -340,6 +406,16 @@ func writeBuild(tx *sql.Tx, catalog Catalog, saved savedGearset,
 	if strings.TrimSpace(gearPref) == "" {
 		gearPref = "balanced"
 	}
+	ownedMode := strings.ToLower(strings.TrimSpace(stringOr(cfg, "owned_preference_mode", "all")))
+	if ownedMode != "all" && ownedMode != "prefer" && ownedMode != "only" {
+		ownedMode = "all"
+	}
+	armorJSON := "[]"
+	if armors := stringList(cfg, "armor_restrictions"); len(armors) > 0 {
+		if b, err := json.Marshal(armors); err == nil {
+			armorJSON = string(b)
+		}
+	}
 
 	_, err := tx.Exec(`
 		INSERT INTO build (uuid, name, created_at, updated_at, app_version,
@@ -348,8 +424,11 @@ func writeBuild(tx *sql.Tx, catalog Catalog, saved savedGearset,
 			reserved_minor_artifact_slot, minor_artifact_filigree_slots,
 			is_dino_artifact, exclude_gem_of_many_facets, raid_item_limit,
 			caster_restrict_weapon_families, max_search_time,
-			maximize_colorless_first, gear_preference)
-		VALUES (?,?,?,?,?, ?,?,?,?,?, ?,?,?,?, ?,?, ?,?,?, ?,?, ?,?)
+			maximize_colorless_first, gear_preference,
+			armor_restrictions_json, max_asf, min_max_dex, require_centered,
+			owned_preference_mode, unowned_item_penalty, raid_item_penalty,
+			enable_set_augments, enable_inline_augments, prevent_augment_ml_bump)
+		VALUES (?,?,?,?,?, ?,?,?,?,?, ?,?,?,?, ?,?, ?,?,?, ?,?, ?,?, ?,?,?,?, ?,?,?, ?,?,?)
 		ON CONFLICT(uuid) DO UPDATE SET
 			name = excluded.name,
 			updated_at = excluded.updated_at,
@@ -370,7 +449,17 @@ func writeBuild(tx *sql.Tx, catalog Catalog, saved savedGearset,
 			caster_restrict_weapon_families = excluded.caster_restrict_weapon_families,
 			max_search_time = excluded.max_search_time,
 			maximize_colorless_first = excluded.maximize_colorless_first,
-			gear_preference = excluded.gear_preference`,
+			gear_preference = excluded.gear_preference,
+			armor_restrictions_json = excluded.armor_restrictions_json,
+			max_asf = excluded.max_asf,
+			min_max_dex = excluded.min_max_dex,
+			require_centered = excluded.require_centered,
+			owned_preference_mode = excluded.owned_preference_mode,
+			unowned_item_penalty = excluded.unowned_item_penalty,
+			raid_item_penalty = excluded.raid_item_penalty,
+			enable_set_augments = excluded.enable_set_augments,
+			enable_inline_augments = excluded.enable_inline_augments,
+			prevent_augment_ml_bump = excluded.prevent_augment_ml_bump`,
 		buildUUID, name, savedAt, savedAt, fileAppVersion,
 		importedFrom,
 		intOr(cfg, "max_level", 34), stringOr(cfg, "build_type", ""),
@@ -390,6 +479,16 @@ func writeBuild(tx *sql.Tx, catalog Catalog, saved savedGearset,
 		intOr(cfg, "max_search_time", 0),
 		boolOr(cfg, "maximize_colorless_first", false),
 		gearPref,
+		armorJSON,
+		nullIntPtr(cfg, "max_asf"),
+		nullIntPtr(cfg, "min_max_dex"),
+		boolOr(cfg, "require_centered", false),
+		ownedMode,
+		floatOr(cfg, "unowned_item_penalty", 0),
+		floatOr(cfg, "raid_item_penalty", 0),
+		boolOr(cfg, "enable_set_augments", false),
+		boolOr(cfg, "enable_inline_augments", false),
+		boolOr(cfg, "prevent_augment_ml_bump", false),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("inserting build: %w", err)
@@ -398,9 +497,23 @@ func writeBuild(tx *sql.Tx, catalog Catalog, saved savedGearset,
 	if err := insertPriorities(tx, buildUUID, cfg); err != nil {
 		return nil, err
 	}
+	if err := insertBaselineBonuses(tx, buildUUID, cfg); err != nil {
+		return nil, err
+	}
 	if err := insertStringList(tx, buildUUID, cfg, "excluded_packs",
 		"INSERT OR IGNORE INTO build_excluded_pack (build_uuid, pack) VALUES (?,?)"); err != nil {
 		return nil, err
+	}
+	for _, rawName := range stringList(cfg, "excluded_items") {
+		name := strings.TrimSpace(rawName)
+		if name == "" {
+			continue
+		}
+		if _, err := tx.Exec(
+			"INSERT OR IGNORE INTO build_excluded_item (build_uuid, item_name) VALUES (?,?)",
+			buildUUID, name); err != nil {
+			return nil, fmt.Errorf("inserting excluded_items %q: %w", name, err)
+		}
 	}
 	for key, kind := range map[string]string{
 		"caster_spellpowers": "spellpower", "caster_schools": "school"} {
@@ -415,8 +528,66 @@ func writeBuild(tx *sql.Tx, catalog Catalog, saved savedGearset,
 	if err := insertChecklistOwned(tx, buildUUID, cfg); err != nil {
 		return nil, err
 	}
+	if err := insertRaidSelections(tx, buildUUID, cfg); err != nil {
+		return nil, err
+	}
 
 	return insertGearset(tx, catalog, buildUUID, OriginEquipped, saved)
+}
+
+func insertRaidSelections(tx *sql.Tx, buildUUID string, cfg map[string]interface{}) error {
+	raw, ok := cfg["raid_selections"]
+	if !ok || raw == nil {
+		return nil
+	}
+	selMap, ok := raw.(map[string]interface{})
+	if !ok {
+		return nil
+	}
+	for _, raidName := range sortedKeys(selMap) {
+		if strings.TrimSpace(raidName) == "" {
+			continue
+		}
+		entry, ok := selMap[raidName].(map[string]interface{})
+		if !ok {
+			continue
+		}
+		mode := strings.ToLower(strings.TrimSpace(stringOr(entry, "mode", "all")))
+		if mode != "none" && mode != "choose" {
+			continue
+		}
+		var itemNames []string
+		if mode == "choose" {
+			if rawItems, ok := entry["items"].([]interface{}); ok {
+				for _, ri := range rawItems {
+					if s, ok := ri.(string); ok && strings.TrimSpace(s) != "" {
+						itemNames = append(itemNames, s)
+					}
+				}
+			} else if rawStrs, ok := entry["items"].([]string); ok {
+				for _, s := range rawStrs {
+					if strings.TrimSpace(s) != "" {
+						itemNames = append(itemNames, s)
+					}
+				}
+			}
+			sort.Strings(itemNames)
+		}
+		if itemNames == nil {
+			itemNames = []string{}
+		}
+		itemsBytes, err := json.Marshal(itemNames)
+		if err != nil {
+			return fmt.Errorf("marshaling raid_selections items for %q: %w", raidName, err)
+		}
+		if _, err := tx.Exec(
+			"INSERT INTO build_raid_selection (build_uuid, raid_name, mode, items_json) VALUES (?,?,?,?)",
+			buildUUID, raidName, mode, string(itemsBytes),
+		); err != nil {
+			return fmt.Errorf("inserting raid_selection %q: %w", raidName, err)
+		}
+	}
+	return nil
 }
 
 func insertChecklistOwned(tx *sql.Tx, buildUUID string, cfg map[string]interface{}) error {
@@ -480,10 +651,42 @@ func insertPriorities(tx *sql.Tx, buildUUID string, cfg map[string]interface{}) 
 		if c, present := e["cap"]; present && c != nil {
 			cap = c
 		}
+		var minFloor interface{}
+		if mf, present := e["min_floor"]; present && mf != nil {
+			minFloor = mf
+		}
 		if _, err := tx.Exec(
-			"INSERT INTO build_priority (build_uuid, position, raw_text, tier, cap) VALUES (?,?,?,?,?)",
-			buildUUID, position, text, tier, cap); err != nil {
+			"INSERT INTO build_priority (build_uuid, position, raw_text, tier, cap, min_floor) VALUES (?,?,?,?,?,?)",
+			buildUUID, position, text, tier, cap, minFloor); err != nil {
 			return fmt.Errorf("inserting priority %q: %w", text, err)
+		}
+		position++
+	}
+	return nil
+}
+
+func insertBaselineBonuses(tx *sql.Tx, buildUUID string, cfg map[string]interface{}) error {
+	raw, ok := cfg["baseline_bonuses"].([]interface{})
+	if !ok || len(raw) == 0 {
+		return nil
+	}
+	position := 0
+	for _, entry := range raw {
+		e, ok := entry.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		stat := strings.TrimSpace(stringOr(e, "stat", ""))
+		bonusType := strings.TrimSpace(stringOr(e, "bonus_type", ""))
+		val := floatOr(e, "value", 0)
+		source := strings.TrimSpace(stringOr(e, "source", ""))
+		if stat == "" || bonusType == "" || val <= 0 {
+			continue
+		}
+		if _, err := tx.Exec(
+			"INSERT INTO build_baseline_bonus (build_uuid, position, stat, bonus_type, value, source) VALUES (?,?,?,?,?,?)",
+			buildUUID, position, stat, bonusType, val, source); err != nil {
+			return fmt.Errorf("inserting baseline_bonus %q: %w", stat, err)
 		}
 		position++
 	}
@@ -635,19 +838,28 @@ func insertAugments(tx *sql.Tx, catalog Catalog, buildUUID, origin string,
 			collectSlotAugments(perSlot, slot, raw)
 		}
 	}
-	if len(perSlot) == 0 {
-		for slot, raw := range mapOf(result, "slots") {
-			sd, _ := raw.(map[string]interface{})
-			list, _ := sd["augments"].([]interface{})
-			for _, a := range list {
-				am, _ := a.(map[string]interface{})
-				name, _ := am["name"].(string)
-				colour, _ := am["color"].(string)
-				if name != "" {
-					appendNested(perSlot, slot, colour, name)
-				}
+	inlineKeys := map[string]bool{}
+	useResultSlots := len(perSlot) == 0
+	for slot, raw := range mapOf(result, "slots") {
+		sd, _ := raw.(map[string]interface{})
+		list, _ := sd["augments"].([]interface{})
+		for _, a := range list {
+			am, _ := a.(map[string]interface{})
+			name, _ := am["name"].(string)
+			colour, _ := am["color"].(string)
+			if boolOr(am, "isInline", false) || boolOr(am, "is_inline", false) {
+				inlineKeys[slot+"\x1f"+augmentKey(name, colour)] = true
+				inlineKeys[slot+"\x1f"+augmentKey(name, "")] = true
+			}
+			if useResultSlots && name != "" {
+				appendNested(perSlot, slot, colour, name)
 			}
 		}
+	}
+
+	equippedBySlot := stringMap(cfg, "pre_equipped")
+	if len(equippedBySlot) == 0 {
+		equippedBySlot = stringMap(result, "gearSet")
 	}
 
 	for _, slot := range sortedKeys(perSlot) {
@@ -655,21 +867,36 @@ func insertAugments(tx *sql.Tx, catalog Catalog, buildUUID, origin string,
 			position := 0
 			for _, name := range perSlot[slot][colour] {
 				augUUID, ok := catalog.AugmentUUID(name, colour)
+				isInline := 0
 				if !ok {
-					detail := "no augment of this name in the catalog"
-					if colour != "" {
-						detail = fmt.Sprintf("no augment %q in a %q slot", name, colour)
+					matchedInline := inlineKeys[slot+"\x1f"+augmentKey(name, colour)] ||
+						inlineKeys[slot+"\x1f"+augmentKey(name, "")]
+					if !matchedInline {
+						if lookup, okLookup := catalog.(InlineAugmentLookup); okLookup {
+							if eqItem := equippedBySlot[slot]; eqItem != "" && lookup.HasInlineAugment(eqItem, colour, name) {
+								matchedInline = true
+							}
+						}
 					}
-					orphans = append(orphans, Orphan{Kind: "augment", Slot: slot, Name: name, Detail: detail})
-					if err := recordOrphan(tx, buildUUID, "augment", slot, name, detail); err != nil {
-						return nil, err
+					if matchedInline {
+						augUUID = "inline:" + normalizeName(colour) + ":" + normalizeName(name)
+						isInline = 1
+					} else {
+						detail := "no augment of this name in the catalog"
+						if colour != "" {
+							detail = fmt.Sprintf("no augment %q in a %q slot", name, colour)
+						}
+						orphans = append(orphans, Orphan{Kind: "augment", Slot: slot, Name: name, Detail: detail})
+						if err := recordOrphan(tx, buildUUID, "augment", slot, name, detail); err != nil {
+							return nil, err
+						}
+						continue
 					}
-					continue
 				}
 				if _, err := tx.Exec(`INSERT INTO gearset_augment
-					(build_uuid, origin, slot, colour, position, augment_uuid, augment_name)
-					VALUES (?,?,?,?,?,?,?)`,
-					buildUUID, origin, slot, colour, position, augUUID, name); err != nil {
+					(build_uuid, origin, slot, colour, position, augment_uuid, augment_name, is_inline)
+					VALUES (?,?,?,?,?,?,?,?)`,
+					buildUUID, origin, slot, colour, position, augUUID, name, isInline); err != nil {
 					return nil, fmt.Errorf("inserting augment %s/%s: %w", slot, name, err)
 				}
 				position++
@@ -766,6 +993,32 @@ func boolOr(m map[string]interface{}, key string, fallback bool) bool {
 		return v
 	}
 	return fallback
+}
+
+func floatOr(m map[string]interface{}, key string, fallback float64) float64 {
+	switch v := m[key].(type) {
+	case float64:
+		return v
+	case float32:
+		return float64(v)
+	case int:
+		return float64(v)
+	}
+	return fallback
+}
+
+func nullIntPtr(m map[string]interface{}, key string) interface{} {
+	raw, present := m[key]
+	if !present || raw == nil {
+		return nil
+	}
+	switch v := raw.(type) {
+	case float64:
+		return int(v)
+	case int:
+		return v
+	}
+	return nil
 }
 
 func nullString(s string) interface{} {

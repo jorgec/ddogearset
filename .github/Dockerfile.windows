@@ -1,8 +1,8 @@
-FROM --platform=linux/amd64 golang:1.23-bullseye
+FROM --platform=linux/amd64 golang:1.25-bookworm
 
 # Install cross-compilation toolchain for Windows
 RUN apt-get update && apt-get install -y curl \
-    && curl -fsSL https://deb.nodesource.com/setup_20.x | bash - \
+    && curl -fsSL https://deb.nodesource.com/setup_22.x | bash - \
     && apt-get install -y \
     gcc-mingw-w64-x86-64 \
     gcc-mingw-w64 \
@@ -26,6 +26,7 @@ ENV GOARCH=amd64
 ENV CC=x86_64-w64-mingw32-gcc
 ENV CXX=x86_64-w64-mingw32-g++
 
-RUN wails build -skipbindings -platform windows/amd64 -o DDOGearsetOptimizer.exe
+RUN APP_VERSION="$(node -p "require('./wails.json').info.productVersion")" \
+    && wails build -skipbindings -platform windows/amd64 -o DDOGearsetOptimizer.exe -ldflags "-X main.AppVersion=${APP_VERSION}"
 
 CMD ["cp", "-r", "/app/build/bin/", "/output/"]

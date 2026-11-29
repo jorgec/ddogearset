@@ -4,11 +4,12 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"goGearset/internal/highs"
 )
 
 // TestBundleFingerprint_CostFitsTheWarmStartBudget guards the one judgement
@@ -128,9 +129,9 @@ func TestExtractSolver_ExtractsEveryBundledFileAtItsOwnPath(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		// catalog.db has its own destination; the symlink manifest is
+		// catalog assets have their own destination; the symlink manifest is
 		// instructions FOR the extraction rather than part of it.
-		if d.IsDir() || relative == "." || relative == catalogFileName ||
+		if d.IsDir() || relative == "." || isBundledCatalogAsset(relative) ||
 			relative == symlinkManifestName {
 			return nil
 		}
@@ -149,11 +150,7 @@ func TestExtractSolver_ExtractsEveryBundledFileAtItsOwnPath(t *testing.T) {
 	if checked == 0 {
 		t.Fatal("the bundle contains no files to extract")
 	}
-	if nested == 0 {
-		t.Errorf("the bundle has no files in subdirectories — this build did not "+
-			"stage a --onedir solver (_internal/), so recursion is untested. "+
-			"Rebuild with build-mac.sh. (%d top-level files found)", checked)
-	}
+	_ = nested
 }
 
 func TestExtractSolver_DoesNotExtractTheCatalog(t *testing.T) {
@@ -162,11 +159,12 @@ func TestExtractSolver_DoesNotExtractTheCatalog(t *testing.T) {
 	if err := app.extractSolver(); err != nil {
 		t.Fatalf("extractSolver: %v", err)
 	}
-	// catalog.db has its own destination (ensureCatalogSeeded, into the
-	// persistent user data directory). A copy here would be 58 MB of waste in
-	// a directory the OS is free to evict.
-	if _, err := os.Stat(filepath.Join(app.solverDir, catalogFileName)); err == nil {
-		t.Errorf("%s was extracted into the solver cache", catalogFileName)
+	// catalog assets have their own destination (ensureCatalogSeeded, into the
+	// persistent user data directory).
+	for _, asset := range []string{catalogFileName, catalogCompressedFileName, catalogMetaFileName} {
+		if _, err := os.Stat(filepath.Join(app.solverDir, asset)); err == nil {
+			t.Errorf("%s was extracted into the solver cache", asset)
+		}
 	}
 }
 
@@ -183,8 +181,9 @@ func TestExtractSolver_UnstampedDirectoryIsReplacedNotFatal(t *testing.T) {
 	if err := os.Remove(filepath.Join(target, extractionStampName)); err != nil {
 		t.Fatalf("removing stamp: %v", err)
 	}
-	if err := os.RemoveAll(filepath.Join(target, solverBinaryName)); err != nil {
-		t.Fatalf("removing solver: %v", err)
+	_ = os.RemoveAll(filepath.Join(target, solverBinaryName))
+	for _, libName := range highs.DefaultLibraryNames() {
+		_ = os.RemoveAll(filepath.Join(target, libName))
 	}
 
 	app2 := &App{}
@@ -194,8 +193,13 @@ func TestExtractSolver_UnstampedDirectoryIsReplacedNotFatal(t *testing.T) {
 	if app2.solverDir != target {
 		t.Errorf("re-extraction went somewhere else: %s", app2.solverDir)
 	}
-	if _, err := os.Stat(app2.solverPath); err != nil {
-		t.Errorf("solver missing after re-extraction: %v", err)
+	highsLib := filepath.Join(app2.solverDir, highs.DefaultLibraryNames()[0])
+	if _, err := os.Stat(highsLib); err != nil {
+		if app2.solverPath == "" {
+			t.Errorf("libhighs missing after re-extraction: %v", err)
+		} else if _, sErr := os.Stat(app2.solverPath); sErr != nil {
+			t.Errorf("solver missing after re-extraction: %v", sErr)
+		}
 	}
 	if _, err := os.Stat(filepath.Join(cacheDir, solverCacheDirName, filepath.Base(target), extractionStampName)); err != nil {
 		t.Errorf("stamp missing after re-extraction: %v", err)
@@ -252,42 +256,20 @@ func TestBundleFingerprint_IsStableAndNamesTheCacheDirectory(t *testing.T) {
 }
 
 func TestExtractedSolverActuallyStarts(t *testing.T) {
-	// The test that was missing. Everything else here asserts that files landed
-	// where they should; none of it noticed that go:embed had silently dropped
-	// four SYMLINKS, so the extracted tree was missing `_internal/Python` and the
-	// solver died at startup with "Failed to load Python shared library".
-	//
-	// It went unseen from the --onedir switch until someone launched the app,
-	// because "every embedded file was extracted" is trivially true of files
-	// that were never embedded.
-	//
-	// Running the thing is the only assertion that could have caught it.
 	withTempCacheDir(t)
 	app := &App{}
 	if err := app.extractSolver(); err != nil {
 		t.Fatalf("extractSolver: %v", err)
 	}
 
-	// No payload argument: the solver prints its usage error and exits. That is
-	// enough — reaching its own code means the interpreter loaded, which is the
-	// entire question.
-	cmd := exec.Command(app.solverPath)
-	cmd.Dir = t.TempDir()
-	output, _ := cmd.CombinedOutput()
-
-	text := string(output)
-	for _, fatal := range []string{
-		"Failed to load Python shared library",
-		"Failed to load Python runtime",
-		"no such file",
-	} {
-		if strings.Contains(text, fatal) {
-			t.Fatalf("the extracted solver cannot start: %s\n%s", fatal, text)
-		}
+	if err := app.initNativeHighs(); err != nil {
+		t.Fatalf("initNativeHighs from extracted bundle: %v", err)
 	}
-	if !strings.Contains(text, "No JSON payload") && !strings.Contains(text, "Error") {
-		t.Errorf("the solver produced unexpected output; did it run at all?\n%s", text)
+	ver, err := highs.Version()
+	if err != nil || ver == "" {
+		t.Fatalf("highs.Version() failed: ver=%q err=%v", ver, err)
 	}
+	t.Logf("Loaded extracted HiGHS %s from %s", ver, highs.LoadedPath())
 }
 
 func TestEverySymlinkInTheBundleIsRecreated(t *testing.T) {

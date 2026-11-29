@@ -21,7 +21,8 @@ export default {
         vellum: "#E8E3D8",      // Aged Vellum — readout panels / primary text
         "vellum-dark": "#2B271D", // Burnt Vellum — dark readout (the scroll)
         gold: "#D4AF37",        // Artificer Gold — primary headers
-        blood: "#8E2B2B",       // Dragon's Blood — warnings / destructive
+        blood: "#8E2B2B",       // Dragon's Blood — destructive surfaces
+        crimson: "#F87171",     // Bright Crimson — foreground error/warning text on dark (>=4.5:1 AA)
         arcane: "#3B82F6",      // Arcane Blue — primary actions
         vitality: "#10B981",    // Nature's Vitality — success / status
         steel: "#A8B0BA",       // Polished Steel — secondary text

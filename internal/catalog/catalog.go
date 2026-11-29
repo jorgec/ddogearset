@@ -50,6 +50,7 @@ type Meta struct {
 	ContentHash          string
 	IdentityRegistryHash string
 	DDOBuilderVersion    string
+	RegistryLineageID    string
 }
 
 func ReadMeta(db *sql.DB) (Meta, error) {
@@ -63,8 +64,9 @@ func ReadMeta(db *sql.DB) (Meta, error) {
 	if err != nil {
 		return Meta{}, fmt.Errorf("reading catalog_meta: %w", err)
 	}
-	// ddobuilder_version was added after the initial schema; old catalogs lack it.
+	// ddobuilder_version and registry_lineage_id were added incrementally; old catalogs lack them.
 	_ = db.QueryRow(`SELECT ddobuilder_version FROM catalog_meta WHERE id = 1`).Scan(&m.DDOBuilderVersion)
+	_ = db.QueryRow(`SELECT registry_lineage_id FROM catalog_meta WHERE id = 1`).Scan(&m.RegistryLineageID)
 	return m, nil
 }
 

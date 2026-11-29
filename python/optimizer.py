@@ -58,6 +58,7 @@ from rules.stacking import (
     STACKING_TYPES,
     _collect_contributions,
     _is_stacking,
+    _norm_bonus,
     _resolve_totals,
 )
 from rules.naming import (
@@ -98,9 +99,11 @@ from rules.extract import (
     _raw_stat_name,
     _weapon_base_buffs,
     augment_fits_slot,
+    is_min_ml_exempt_augment,
     parse_sets,
     wanted_weapon_stats_for,
 )
+from rules.evaluate import evaluate_gearset
 
 # ---------------------------------------------------------------------------
 # Module-level tunable constants (docs/PHASE10_PLAN.md §3.6, §3.10, §4.5, §4.6)
@@ -141,6 +144,7 @@ EPS_FIL = 1e-3
 # only break ties, never override a real stat difference.
 EPS_SET_PREF = 1e-6
 EPS_SUNMOON_PREF = 1e-6
+EPS_CARRY_FORWARD = 5e-6
 
 # §4.5 — time-budget split across tier stages. Tunable; nothing depends on the
 # exact values. Front-loaded because early tiers dominate the search space.
@@ -156,6 +160,9 @@ STAGE_FLOOR_SECONDS = 5.0
 # §6 — the reconciliation LP is a pure LP over z/d with every binary fixed. Its
 # budget is fixed and NOT drawn from max_search_time.
 RECONCILE_TMLIM = 15
+
+TOP_K_MAX = 5
+TOP_K_DEFAULT_DIFF = 2
 
 
 
@@ -274,10 +281,13 @@ def _val(var):
 
 
 
-def parse_items(base_dir, max_ml, priorities, allowed_armor, allowed_w1_list, allowed_w2_list, allow_gomf, art_slot_input, excluded_packs=None, quests_lookup=None, pre_equipped_names=None, min_ml=None, owned_names=None):
+def parse_items(base_dir, max_ml, priorities, allowed_armor, allowed_w1_list, allowed_w2_list, allow_gomf, art_slot_input, excluded_packs=None, quests_lookup=None, pre_equipped_names=None, min_ml=None, owned_names=None, excluded_items=None):
     # min_ml=None means the level-relative default floor, max_ml - 10.
     if min_ml is None:
         min_ml = max(0, max_ml - 10)
+    pre_eq_lower = {n.strip().lower() for n in (pre_equipped_names or []) if n and n.strip()}
+    owned_lower = {n.strip().lower() for n in owned_names if n and n.strip()} if owned_names is not None else None
+    excluded_lower = {n.strip().lower() for n in (excluded_items or []) if n and n.strip()}
     items = []
     allowed_armor = allowed_armor.strip().lower() if allowed_armor else None
 
@@ -323,7 +333,8 @@ def parse_items(base_dir, max_ml, priorities, allowed_armor, allowed_w1_list, al
 
             for item_node in root.findall('.//Item'):
                 name = item_node.findtext('Name') or 'Unknown'
-                is_pre_equipped = pre_equipped_names and name in pre_equipped_names
+                name_lower = name.strip().lower()
+                is_pre_equipped = name_lower in pre_eq_lower
 
                 ml_node = item_node.find('MinLevel')
                 ml = int(ml_node.text) if ml_node is not None and ml_node.text else 0
@@ -332,6 +343,8 @@ def parse_items(base_dir, max_ml, priorities, allowed_armor, allowed_w1_list, al
                     if ml < min_ml or ml > max_ml:
                         continue
                     if not allow_gomf and "Gem of Many Facets" in name:
+                        continue
+                    if excluded_lower and name_lower in excluded_lower:
                         continue
 
                 weapon_type = item_node.findtext('Weapon')
@@ -402,7 +415,7 @@ def parse_items(base_dir, max_ml, priorities, allowed_armor, allowed_w1_list, al
                 # for pre-equipped items for the same reason as the ml/pack
                 # checks above: something already locked into the gearset
                 # must never be silently dropped by a pool filter.
-                if not is_pre_equipped and owned_names is not None and name not in owned_names:
+                if not is_pre_equipped and owned_lower is not None and name_lower not in owned_lower:
                     continue
 
                 items.append(_item_from_node(
@@ -456,42 +469,33 @@ def parse_augments(base_dir, max_ml, priorities, pre_filled_augment_names=None, 
     if min_ml is None:
         min_ml = max(0, max_ml - 10)
     augments = []
-    pre_filled_augment_names = set(pre_filled_augment_names or [])
+    pre_filled_lower = {n.strip().lower() for n in (pre_filled_augment_names or []) if n and n.strip()}
+    owned_lower = {n.strip().lower() for n in owned_names if n and n.strip()} if owned_names is not None else None
     for aug_file in glob.glob(os.path.join(base_dir, 'Augments', '*.xml')):
         try:
             tree = ET.parse(aug_file)
             for aug_node in tree.findall('.//Augment'):
                 name = aug_node.findtext('Name') or 'Unknown'
-                a_type = aug_node.findtext('Type')
-                if not a_type: continue
+                name_lower = name.strip().lower()
+                is_pre_filled = name_lower in pre_filled_lower
 
-                is_pre_filled = name in pre_filled_augment_names
-
-                ml_node = aug_node.find('MinLevel')
-                ml = int(ml_node.text) if ml_node is not None and ml_node.text else 0
-                if not is_pre_filled and (ml < min_ml or ml > max_ml):
-                    continue
-
-                # docs/TROVE_INVENTORY_IMPORT_SPEC.md — same exact-name
-                # membership check as parse_items, same pre-filled bypass
-                # rationale as the ML floor immediately above.
-                if not is_pre_filled and owned_names is not None and name not in owned_names:
+                if not is_pre_filled and owned_lower is not None and name_lower not in owned_lower:
                     continue
 
                 augment = _augment_from_node(aug_node, priorities)
+                if augment is None:
+                    continue
 
-                # A pre-filled augment must never be dropped for having zero
-                # buffs that match the user's *current* stat_priorities — same
-                # rationale as the ML-floor and owned-names bypasses above:
-                # create_model's aggregate sum(y) == total_pre_filled_augments
-                # constraint expects every pre-filled augment to be findable by
-                # name in this list regardless of its buffs (pinning it only
-                # needs `name`/`type`, not `buffs` — see create_model's
-                # pre_filled_augments matching loop). Without this bypass, an
-                # augment whose only effects fall outside the current priority
-                # list (e.g. the user removed that stat from priorities after
-                # slotting it) would silently vanish here and turn a
-                # calculate-only solve infeasible.
+                ml_node = aug_node.find('MinLevel')
+                ml = int(ml_node.text) if ml_node is not None and ml_node.text else 0
+                exempt = is_min_ml_exempt_augment(
+                    name, augment.get('types') or augment['type'], augment['buffs'])
+                if not is_pre_filled:
+                    if ml > max_ml:
+                        continue
+                    if ml < min_ml and not exempt:
+                        continue
+
                 if augment['buffs'] or is_pre_filled:
                     augments.append(augment)
         except Exception:
@@ -561,6 +565,7 @@ class PriorityEntry:
     tier: int
     cap: Optional[float] = None
     order: int = 0
+    min_floor: Optional[float] = None
 
 
 @dataclass
@@ -593,8 +598,6 @@ class Model:
     unmatched: List[str] = field(default_factory=list)
 
     # --- additions beyond the spec's minimal listing -----------------------
-    # Carried so reconcile_solution() can match the spec's (model, tmlim)
-    # signature while still recomputing w_vars from game truth (§6 step 2).
     items: List[dict] = field(default_factory=list)
     sets: Dict[str, dict] = field(default_factory=dict)
     augments: List[dict] = field(default_factory=list)
@@ -607,6 +610,30 @@ class Model:
     upper_bounds_all: Dict[str, float] = field(default_factory=dict)
     upper_bounds_nofil: Dict[str, float] = field(default_factory=dict)
     notes: List[str] = field(default_factory=list)
+    item_equipped_expr: Dict[int, Any] = field(default_factory=dict)
+    pre_equipped_indices: set = field(default_factory=set)
+
+    # --- P3-1 deep itemization, floors, baseline, soft costs, swap ---------
+    q_aug: Dict[int, Any] = field(default_factory=dict)
+    sup_vars: Dict[int, Any] = field(default_factory=dict)
+    sup_cols: Dict[Tuple[int, str], Any] = field(default_factory=dict)
+    locked_sup_items: set = field(default_factory=set)
+    inline_choices: Dict[Tuple[int, int, int], dict] = field(default_factory=dict)
+    floor_goal: Any = None
+    floor_slack: Dict[str, Any] = field(default_factory=dict)
+    floor_targets: Dict[str, float] = field(default_factory=dict)
+    has_floors: bool = False
+    floor_shortfalls: List[dict] = field(default_factory=list)
+    soft_penalty_tie: Any = None
+    soft_penalty_tier: Any = None
+    soft_penalty_cons: Any = None
+    swap_vars: Dict[str, Any] = field(default_factory=dict)
+    swap_mode: bool = False
+    baseline_bonuses: List[dict] = field(default_factory=list)
+    baseline_by_stat_bt: Dict[Tuple[str, str], float] = field(default_factory=dict)
+    baseline_totals: Dict[str, float] = field(default_factory=dict)
+    headroom: Dict[str, float] = field(default_factory=dict)
+    prevent_augment_ml_bump: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -683,10 +710,20 @@ def _stacking_family_bound(entries, required_slots, aug_budget):
         if origin != 'item':
             continue
         slot = getattr(var, 'ddo_slot', None)
-        if slot is None or slot not in required_slots:
+        if slot is None:
+            continue
+        if slot == 'Ring':
+            if 'Ring_1' in required_slots or 'Ring_2' in required_slots:
+                per_slot['Ring'] = max(per_slot['Ring'], val)
+            continue
+        if slot not in required_slots:
             continue
         per_slot[slot] = max(per_slot[slot], val)
-    total += sum(v for v in per_slot.values() if v > 0)
+    ring_count = sum(1 for rs in ('Ring_1', 'Ring_2') if rs in required_slots)
+    for slot, v in per_slot.items():
+        if v <= 0:
+            continue
+        total += (ring_count * v) if slot == 'Ring' else v
 
     # Family 'augment': each augment is usable once; budget is the structural
     # number of augment slots across the gearset.
@@ -702,16 +739,14 @@ def _stacking_family_bound(entries, required_slots, aug_budget):
         top = sorted((v for v in per_aug.values() if v > 0), reverse=True)
         total += sum(top[:aug_budget])
 
-    # Family 'filigree': dedupe by base_name (only one variant of a filigree may
-    # be slotted), then take the top 10 weapon slots plus the top 5 artifact
-    # slots. The same base_name may legitimately fill one of each.
+    # Family 'filigree': dedupe per individual named filigree per bucket.
     per_fil = {}
     for val, var, sname, origin in entries:
         if origin != 'filigree':
             continue
         key = getattr(var, 'ddo_fil_base', None)
         if key is None:
-            key = str(sname).split(':')[0].strip()
+            key = str(sname).strip()
         per_fil[key] = max(per_fil.get(key, val), val)
     if per_fil:
         top = sorted((v for v in per_fil.values() if v > 0), reverse=True)
@@ -725,34 +760,75 @@ def _stacking_family_bound(entries, required_slots, aug_budget):
     return total
 
 
-def compute_stat_upper_bounds(sources, items, required_slots, caps, include_filigrees):
+_GENERIC_AUGMENT_COLORS = (
+    'Colorless', 'Blue', 'Green', 'Orange', 'Purple', 'Red', 'Yellow',
+)
+
+
+def _normalize_baseline_bonuses(baseline_bonuses, entries):
+    """Collapse baseline_bonuses into `(by_stat_bt, totals_by_stat, labels)`.
+
+    Maps priority stats case-insensitively to `entries` spelling so baseline
+    bonuses match gear `sources` keys directly.
+    """
+    stat_lookup = {e.stat.lower(): e.stat for e in (entries or ())}
+    by_stat_bt = {}
+    labels = {}
+    for raw in baseline_bonuses or ():
+        st_raw = (raw.get('stat') or '').strip()
+        bt = _norm_bonus(raw.get('bonus_type') or '')
+        try:
+            val = float(raw.get('value') or 0)
+        except (ValueError, TypeError):
+            val = 0.0
+        if not st_raw or not bt or val <= 0:
+            continue
+        stat = stat_lookup.get(st_raw.lower(), st_raw)
+        key = (stat, bt)
+        if _is_stacking(bt):
+            by_stat_bt[key] = by_stat_bt.get(key, 0.0) + val
+        else:
+            by_stat_bt[key] = max(by_stat_bt.get(key, 0.0), val)
+        src = (raw.get('source') or '').strip()
+        labels[key] = f"Baseline ({src})" if src else "Build Baseline"
+
+    totals = collections.defaultdict(float)
+    for (stat, _bt), val in by_stat_bt.items():
+        totals[stat] += val
+    return by_stat_bt, dict(totals), labels
+
+
+def compute_stat_upper_bounds(sources, items, required_slots, caps, include_filigrees,
+                              baseline_by_stat_bt=None):
     """Per-stat UB. §3.4.
 
     Call twice: include_filigrees=True for tier-1 stats, False for tier-2+.
-    Stats with no sources at all are omitted entirely (EC-4). A stat whose only
-    sources are filigrees still appears in the nofil variant, pinned at the
-    UB_FLOOR (EC-18 / AC-15).
+    Stats with no sources at all are omitted entirely (EC-4).
     """
     aug_budget = _augment_slot_budget(items, required_slots)
     per_stat = collections.defaultdict(float)
     seen = set()
 
-    for (stat, b_type), srclist in sources.items():
-        if not srclist:
+    keys = set(sources.keys())
+    if baseline_by_stat_bt:
+        keys |= set(baseline_by_stat_bt.keys())
+
+    for (stat, b_type) in keys:
+        srclist = sources.get((stat, b_type), ())
+        b_val = (baseline_by_stat_bt or {}).get((stat, b_type), 0.0)
+        if not srclist and b_val <= 0:
             continue
-        # A stat is "known" as soon as it has any source at all, even if this
-        # variant filters every one of them out.
         seen.add(stat)
 
-        eligible = srclist if include_filigrees else [t for t in srclist if t[3] != 'filigree']
-        if not eligible:
+        eligible = list(srclist) if include_filigrees else [t for t in srclist if t[3] != 'filigree']
+        if not eligible and b_val <= 0:
             continue
 
         if _is_stacking(b_type):
-            ub = _stacking_family_bound(eligible, required_slots, aug_budget)
+            ub = b_val + (_stacking_family_bound(eligible, required_slots, aug_budget) if eligible else 0.0)
         else:
-            # Exact: Sum(d_var) <= 1 means at most one source is ever credited.
-            ub = max(t[0] for t in eligible)
+            gear_max = max((t[0] for t in eligible), default=0.0)
+            ub = max(gear_max, b_val)
 
         per_stat[stat] += max(0.0, ub)
 
@@ -760,9 +836,6 @@ def compute_stat_upper_bounds(sources, items, required_slots, caps, include_fili
     for stat in seen:
         ub = per_stat.get(stat, 0.0)
         if stat in caps:
-            # Normalized attainment reaches 1.0 exactly when the cap is met, and
-            # the objective stops rewarding over-cap progress. This is what
-            # supersedes the old capped_var mechanism (§3.5).
             ub = min(ub, float(caps[stat]))
         out[stat] = max(ub, UB_FLOOR)
     return out
@@ -772,15 +845,11 @@ def compute_stat_upper_bounds(sources, items, required_slots, caps, include_fili
 # §3.1 — source construction with provenance
 # ---------------------------------------------------------------------------
 
-def build_sources(items, sets, augments, filigrees, x, y, fw, fm, w_vars):
+def build_sources(items, sets, augments, filigrees, x, y, fw, fm, w_vars, inline_choices=None):
     """Build `sources[(stat, b_type)] -> [(val, var, source_name, origin)]`.
 
     `origin` is one of 'item' | 'augment' | 'filigree' | 'set' (§3.1) and drives
     z_nofil construction, the upper-bound families, and the P_dup filter.
-
-    Each var is tagged with the structural metadata the upper-bound computation
-    needs (slot / augment index / filigree base name), so the 4-tuple contract
-    from §3.1 does not have to grow.
     """
     sources = collections.defaultdict(list)
 
@@ -790,10 +859,6 @@ def build_sources(items, sets, augments, filigrees, x, y, fw, fm, w_vars):
         except AttributeError:
             pass
         for stat, b_type, val in items[i]['buffs']:
-            # §15.1/§15.4 — weapon-base sources are Weapon1-only. Without this
-            # guard, an item legal in both hands would push tuples keyed by both
-            # x[(i,'Weapon1')] and x[(i,'Weapon2')] into one non-stacking bucket
-            # whose single Sum(d) <= 1 would silently pick whichever hand won.
             if b_type == WEAPON_BASE_BONUS_TYPE and s != WEAPON_BASE_SLOT:
                 continue
             sources[(stat, b_type)].append((val, var, items[i]['name'], 'item'))
@@ -806,13 +871,24 @@ def build_sources(items, sets, augments, filigrees, x, y, fw, fm, w_vars):
         for stat, b_type, val in augments[a]['buffs']:
             sources[(stat, b_type)].append((val, var, augments[a]['name'], 'augment'))
 
+    if inline_choices:
+        for (i_idx, ia_pos, o_idx), meta in inline_choices.items():
+            var = meta['var']
+            opt = meta['opt']
+            try:
+                setattr(var, 'ddo_aug', f"inline_{i_idx}_{ia_pos}_{o_idx}")
+            except AttributeError:
+                pass
+            for stat, b_type, val in opt.get('buffs', ()):
+                sources[(stat, b_type)].append((val, var, opt['name'], 'augment'))
+
     for idx, f in enumerate(filigrees):
         for holder in (fw, fm):
             var = holder.get(idx)
             if var is None:
                 continue
             try:
-                setattr(var, 'ddo_fil_base', f['base_name'])
+                setattr(var, 'ddo_fil_base', f['name'])
             except AttributeError:
                 pass
         for stat, b_type, val in f['buffs']:
@@ -845,8 +921,8 @@ def build_ub_sources(items, sets, augments, filigrees, required_slots):
     # loosens the bound, which is safe.
     y = {(a, 0, 'any'): _UBVar(ddo_aug=a) for a in range(len(augments))}
 
-    fw = {idx: _UBVar(ddo_fil_base=f['base_name']) for idx, f in enumerate(filigrees)}
-    fm = {idx: _UBVar(ddo_fil_base=f['base_name']) for idx, f in enumerate(filigrees)}
+    fw = {idx: _UBVar(ddo_fil_base=f['name']) for idx, f in enumerate(filigrees)}
+    fm = {idx: _UBVar(ddo_fil_base=f['name']) for idx, f in enumerate(filigrees)}
 
     w_vars = {}
     for k, tiers in sets.items():
@@ -860,33 +936,232 @@ def build_ub_sources(items, sets, augments, filigrees, required_slots):
 # §3 — model construction
 # ---------------------------------------------------------------------------
 
+def _compute_preference_bonus(items, item_equipped_expr, w_vars, gear_preference):
+    """Build §3.11 gear preference tie-break expression."""
+    if gear_preference == "set_bonuses" and w_vars:
+        return EPS_SET_PREF * pulp.LpAffineExpression([(v, 1) for v in w_vars.values()])
+    if gear_preference == "sun_moon_slots":
+        sm_pairs = []
+        for i, eq_expr in item_equipped_expr.items():
+            sm_count = sum(1 for c in items[i].get('augments', []) if c in ('Sun', 'Moon'))
+            if sm_count > 0:
+                for var in eq_expr.keys():
+                    sm_pairs.append((var, sm_count))
+        if sm_pairs:
+            return EPS_SUNMOON_PREF * pulp.LpAffineExpression(sm_pairs)
+    return pulp.lpSum([])
+
+
+def _minor_filigree_cap(item):
+    """Mirror of create_model's artifact filigree cap so dominance pruning is exact."""
+    if not item.get('minor'):
+        return 0
+    if item['name'] == "Epic Voice of the Master":
+        return 1
+    ml = item.get('ml', 0)
+    if ml >= 33:
+        return 5
+    if ml >= 29:
+        return 3
+    if ml >= 20:
+        return 1
+    return 0
+
+
+def _prune_dominated_items(items, eligible_slots_by_item, active_set_names, useful_colors,
+                           pre_equipped_names, min_keep_k=1, preserve_paradigms=False,
+                           owned_lower=None, owned_preference_mode='all',
+                           check_asf=False, check_ml=False,
+                           carry_forward_lower=None):
+    """Exact dominance pruning for unlocked items sharing identical eligible slots."""
+    descriptors = {}
+    partitions = collections.defaultdict(list)
+    prefer_owned = (owned_preference_mode == 'prefer' and owned_lower is not None)
+    for i, sl in eligible_slots_by_item.items():
+        it = items[i]
+        if it['name'] in pre_equipped_names:
+            continue
+        if carry_forward_lower and it['name'].strip().lower() in carry_forward_lower:
+            continue
+        if it.get('inline_slots'):
+            continue
+        bs = collections.defaultdict(float)
+        bn = collections.defaultdict(list)
+        for stat, b_type, val in it.get('buffs') or ():
+            fval = float(val)
+            if _is_stacking(b_type):
+                bs[(stat, b_type)] += fval
+            else:
+                bn[(stat, b_type)].append(fval)
+        bn_sorted = {k: tuple(sorted(v, reverse=True)) for k, v in bn.items()}
+        augs = it.get('augments') or ()
+        act_sets = collections.Counter(k for k in (it.get('sets') or ()) if k in active_set_names)
+        u_augs = collections.Counter(c for c in augs if c in useful_colors)
+        slot_tup = tuple(sorted(sl))
+        is_minor = bool(it.get('minor'))
+        is_owned = (it['name'].strip().lower() in owned_lower) if prefer_owned else True
+        item_asf = int(it.get('asf') or 0) if check_asf else 0
+        item_ml = int(it.get('ml') or 0) if check_ml else 0
+        desc = {
+            'idx': i,
+            'slot_tup': slot_tup,
+            'minor': is_minor,
+            'minor_cap': _minor_filigree_cap(it),
+            'is_raid': bool(it.get('is_raid')),
+            'is_hw': ((it.get('weapon_type') or '').lower() == 'handwraps'),
+            'is_owned': is_owned,
+            'asf': item_asf,
+            'ml': item_ml,
+            'has_any_set': bool(it.get('sets')),
+            'has_sunmoon': any(c in ('Sun', 'Moon') for c in augs),
+            'act_sets': act_sets,
+            'u_augs': u_augs,
+            'bs': dict(bs),
+            'bn': bn_sorted,
+            'strength': sum(v for v in bs.values() if v > 0) + sum(sum(vs) for vs in bn_sorted.values()),
+            'rank_key': (-int(it.get('ml') or 0), bool(it.get('is_raid')), it['name'], i),
+        }
+        descriptors[i] = desc
+        part_key = (
+            slot_tup,
+            is_minor,
+            frozenset(bn_sorted.keys()),
+            tuple((k, len(bn_sorted[k])) for k in sorted(bn_sorted)),
+        )
+        partitions[part_key].append(desc)
+
+    def _dominates(da, db):
+        if da['minor_cap'] < db['minor_cap']:
+            return False
+        if da['is_raid'] and not db['is_raid']:
+            return False
+        if prefer_owned and not da['is_owned'] and db['is_owned']:
+            return False
+        if check_asf and da['asf'] > db['asf']:
+            return False
+        if check_ml and da['ml'] < db['ml']:
+            return False
+        if da['is_hw'] and not db['is_hw']:
+            return False
+        if preserve_paradigms:
+            if da['has_any_set'] and not db['has_any_set']:
+                return False
+            if da['has_sunmoon'] and not db['has_sunmoon']:
+                return False
+        sets_a, sets_b = da['act_sets'], db['act_sets']
+        for k, cnt in sets_b.items():
+            if sets_a.get(k, 0) < cnt:
+                return False
+        augs_a, augs_b = da['u_augs'], db['u_augs']
+        for c, cnt in augs_b.items():
+            if augs_a.get(c, 0) < cnt:
+                return False
+        bn_a, bn_b = da['bn'], db['bn']
+        for k, vals_b in bn_b.items():
+            vals_a = bn_a[k]
+            for va, vb in zip(vals_a, vals_b):
+                if va < vb:
+                    return False
+        bs_a, bs_b = da['bs'], db['bs']
+        for k in set(bs_a.keys()) | set(bs_b.keys()):
+            if bs_a.get(k, 0.0) < bs_b.get(k, 0.0):
+                return False
+        return True
+
+    pruned = []
+    extra_keep = max(0, int(min_keep_k or 1) - 1)
+    for part_key, group in partitions.items():
+        if len(group) <= 1:
+            continue
+        slot_tup = part_key[0]
+        k_slot = 2 if (('Ring_1' in slot_tup and 'Ring_2' in slot_tup)
+                       or ('Weapon1' in slot_tup and 'Weapon2' in slot_tup)) else 1
+        k_need = k_slot + extra_keep
+        if len(group) <= k_need:
+            continue
+        group.sort(key=lambda d: (-d['strength'], -sum(d['act_sets'].values()),
+                                  -sum(d['u_augs'].values()), d['rank_key']))
+        survivors = []
+        for db in group:
+            dom_count = 0
+            for da in survivors:
+                if _dominates(da, db):
+                    dom_count += 1
+                    if dom_count >= k_need:
+                        break
+            if dom_count >= k_need:
+                pruned.append(db['idx'])
+            else:
+                survivors.append(db)
+
+    for idx in pruned:
+        eligible_slots_by_item.pop(idx, None)
+    return len(pruned)
+
+
+def _build_bucketed_selectors(prob, srclist, prefix, counter_start, baseline_val=0.0):
+    """Partition non-stacking sources into continuous value buckets split by origin == 'set'.
+
+    When `baseline_val > 0`, adds a free constant bucket `d_base` at `baseline_val`
+    (marked `is_fixed=True` so penalty_dup ignores it) and ignores gear buckets with
+    value <= `baseline_val`.
+    """
+    b_val = round(float(baseline_val or 0.0), 9)
+    buckets = {}
+    for val, var, sname, origin in srclist:
+        fval = round(float(val), 9)
+        if b_val > 0 and fval <= b_val:
+            continue
+        is_fixed = (origin == 'set')
+        key = (fval, is_fixed)
+        if key not in buckets:
+            buckets[key] = []
+        buckets[key].append((var, float(val), sname, origin))
+
+    if b_val > 0:
+        buckets[(b_val, True)] = []
+
+    ordered_keys = sorted(buckets.keys(), key=lambda k: (-k[0], k[1]))
+    entries_out = []
+    deltas = []
+    ordered_items = []
+    ctr = counter_start
+    for key in ordered_keys:
+        fval, is_fixed = key
+        items_in_bucket = buckets[key]
+        d_var = pulp.LpVariable(f"{prefix}_{ctr}", lowBound=0, upBound=1, cat="Continuous")
+        ctr += 1
+        src_vars = tuple(t[0] for t in items_in_bucket)
+        if items_in_bucket:
+            prob += d_var <= pulp.lpSum(src_vars)
+        deltas.append(fval * d_var)
+        entries_out.append((d_var, src_vars, fval, is_fixed))
+        ordered_items.append((d_var, items_in_bucket))
+    if entries_out:
+        prob += pulp.lpSum([e[0] for e in entries_out]) <= 1
+    return entries_out, deltas, ordered_items, ctr
+
+
 def create_model(items, sets, augments, filigrees, entries, art_slots, required_slots,
                  raid_item_limit=None, pre_equipped=None, pre_filled_augments=None,
                  pre_filled_filigrees=None,
                  weapon1_eligible_types=None, weapon2_eligible_types=None, require_weapon2=False,
-                 maximize_colorless_first=False, gear_preference="balanced"):
+                 maximize_colorless_first=False, gear_preference="balanced",
+                 min_keep_k=1, preserve_paradigms=False, *,
+                 baseline_bonuses=None,
+                 enable_set_augments=False,
+                 enable_inline_augments=False,
+                 max_asf=None,
+                 prevent_augment_ml_bump=False,
+                 owned_names=None,
+                 owned_preference_mode="all",
+                 unowned_item_penalty=0.0,
+                 raid_item_penalty=0.0,
+                 swap_config=None,
+                 carry_forward_items=None,
+                 prefer_carry_forward=False):
     """Build the PuLP model once (INV-5). Sets NO objective — every stage does
-    that itself via prob.setObjective().
-
-    docs/HARD_REQUIRED_SLOTS_SPEC.md: `weapon1_eligible_types`/
-    `weapon2_eligible_types` (each a set/iterable of lowercase weapon_type
-    strings, e.g. {"longsword"} or the set of every Slashing weapon type for
-    a melee damage-type restriction) additionally restrict that slot's
-    candidate pool to those types + the six "craftable" weapon families,
-    falling back to types-only if that combination has zero candidates
-    (recorded as a note — see _restrict_weapon_slot_to_craftable_family).
-    Solver.py computes the actual type set per build_type/weapon_style (melee
-    damage-type selection, fixed per-style types for Ranged, a fixed
-    Longsword/Large-Shield pair for Tank, etc.) — create_model itself doesn't
-    know or care where the set came from. `require_weapon2` forces Weapon2 to
-    also always be filled (e.g. runearm_use, a caster weapon_style that needs
-    a second weapon, thrower off-hand Kama, or Tank's shield) — the pool
-    itself is expected to already be pre-filtered to the right item types via
-    allowed_w1_list/allowed_w2_list in parse_items, same as every other
-    weapon-style restriction; this parameter only adds the "must be exactly
-    one" guarantee on top. Weapon1 itself is unconditionally required
-    whenever it's a valid slot — this isn't gated by a parameter, it's a
-    standing invariant."""
+    that itself via prob.setObjective()."""
     if pre_equipped is None:
         pre_equipped = {}
     if pre_filled_augments is None:
@@ -894,44 +1169,54 @@ def create_model(items, sets, augments, filigrees, entries, art_slots, required_
     if pre_filled_filigrees is None:
         pre_filled_filigrees = {}
 
+    if swap_config:
+        effective_pre_equipped = dict(swap_config.get('base_equipped') or {})
+        pre_equipped_for_pool = effective_pre_equipped
+    else:
+        effective_pre_equipped = dict(pre_equipped)
+        pre_equipped_for_pool = effective_pre_equipped
+
     entries = list(entries or [])
     tier_of = {e.stat: e.tier for e in entries}
     caps = {e.stat: float(e.cap) for e in entries if e.cap is not None}
 
+    baseline_by_stat_bt, baseline_totals, baseline_labels = _normalize_baseline_bonuses(
+        baseline_bonuses, entries
+    )
+
     prob = pulp.LpProblem("DDO_Gear_Optimization", pulp.LpMaximize)
 
-    x = {}
+    item_idx_by_name = {}
+    eligible_slots_by_item = {}
     for i, item in enumerate(items):
+        item_idx_by_name.setdefault(item['name'], i)
+        slots_exp = []
+        seen_slots = set()
         for slot in item['slots']:
             if slot == 'Ring':
-                x[(i, 'Ring_1')] = pulp.LpVariable(f"x_{i}_Ring_1", cat="Binary")
-                x[(i, 'Ring_2')] = pulp.LpVariable(f"x_{i}_Ring_2", cat="Binary")
-            else:
-                x[(i, slot)] = pulp.LpVariable(f"x_{i}_{slot}", cat="Binary")
+                for rs in ('Ring_1', 'Ring_2'):
+                    if rs not in seen_slots:
+                        seen_slots.add(rs)
+                        slots_exp.append(rs)
+            elif slot not in seen_slots:
+                seen_slots.add(slot)
+                slots_exp.append(slot)
+        if slots_exp:
+            eligible_slots_by_item[i] = slots_exp
 
     hard_slot_notes = []
 
     def _restrict_weapon_slot_to_craftable_family(slot, eligible_types):
-        """Zeroes out every slot candidate that isn't both (a) one of
-        eligible_types (lowercase weapon_type strings) and (b) from one of
-        the six craftable families — falling back to (a) alone if that
-        combination has zero candidates, and recording a note when it does.
-        The already-pre_equipped item for this slot (if any) is always
-        exempt — an existing saved gearset, possibly created before this
-        feature existed, must never be turned infeasible by a filter
-        introduced after the fact (same principle as every other
-        pre_equipped bypass in this codebase). No-op if eligible_types is
-        falsy or the slot isn't required."""
-        nonlocal prob
+        """Prune disqualified slot candidates before x variables are created."""
         if not eligible_types or slot not in required_slots:
             return
-        pre_equipped_name = (pre_equipped or {}).get(slot)
+        pre_equipped_name = pre_equipped_for_pool.get(slot)
         other_locked_names = {
-            name for s, name in (pre_equipped or {}).items()
+            name for s, name in pre_equipped_for_pool.items()
             if s != slot and name and name != pre_equipped_name
         }
         types = {t.strip().lower() for t in eligible_types}
-        slot_indices = [i for i, item in enumerate(items) if (i, slot) in x]
+        slot_indices = [i for i, sl in eligible_slots_by_item.items() if slot in sl]
 
         def _matches_type(i):
             return (items[i].get('weapon_type') or '').lower() in types
@@ -961,317 +1246,759 @@ def create_model(items, sets, augments, filigrees, entries, art_slots, required_
                 continue
             if pre_equipped_name and items[i]['name'] == pre_equipped_name:
                 continue
-            prob += x[(i, slot)] == 0
+            eligible_slots_by_item[i].remove(slot)
 
     _restrict_weapon_slot_to_craftable_family('Weapon1', weapon1_eligible_types)
     _restrict_weapon_slot_to_craftable_family('Weapon2', weapon2_eligible_types)
 
-    locked_vars = set()
-    if pre_equipped:
-        for slot, eq_name in pre_equipped.items():
-            if slot in required_slots:
-                for i, item in enumerate(items):
-                    if item['name'] == eq_name:
-                        if (i, slot) in x:
-                            prob += x[(i, slot)] == 1
-                            locked_vars.add((i, slot))
-                        break
-
-    y = {}
-    for i, item in enumerate(items):
-        color_counts = collections.Counter(item['augments'])
-        for color, limit in color_counts.items():
-            for aug_idx, aug in enumerate(augments):
-                if augment_fits_slot(aug['type'], color, aug['name']):
-                    y[(aug_idx, i, color)] = pulp.LpVariable(f"y_{aug_idx}_{i}_{safe_name(color)}", cat="Binary")
-
-    fw = {}
-    fm = {}
-    for idx, f in enumerate(filigrees):
-        fw[idx] = pulp.LpVariable(f"fw_{idx}", cat="Binary")
-        fm[idx] = pulp.LpVariable(f"fm_{idx}", cat="Binary")
-
-    matched_pre_filled_augment_count = 0
-    unmatched_pre_filled_augments = []
-    locked_aug_counts = collections.Counter()
-    if pre_filled_augments and pre_equipped:
-        for slot, aug_entry in pre_filled_augments.items():
-            if slot in required_slots and slot in pre_equipped:
-                eq_name = pre_equipped[slot]
-                for i, item in enumerate(items):
-                    if item['name'] == eq_name:
-                        # Support both the new color-keyed dict format
-                        # ({color: augment_name}, unambiguous — see docs/PHASE9_PLAN.md)
-                        # and the legacy positional list-of-names format from older
-                        # saved gearsets (where the color must be inferred).
-                        if isinstance(aug_entry, dict):
-                            pairs = []
-                            for k, v in aug_entry.items():
-                                if isinstance(v, list):
-                                    for name in v:
-                                        pairs.append((k, name))
-                                else:
-                                    pairs.append((k, v))
-                        else:
-                            pairs = [(None, aug_name) for aug_name in aug_entry]
-                        color_counts = collections.Counter(item['augments'])
-                        used_color_counts = collections.Counter()
-                        locked_y_for_item = set()
-                        for known_color, aug_name in pairs:
-                            if not aug_name: continue
-                            matched_aug_idx = None
-                            for idx, a in enumerate(augments):
-                                if a['name'] == aug_name:
-                                    matched_aug_idx = idx
-                                    break
-                            if matched_aug_idx is None:
-                                unmatched_pre_filled_augments.append(f"{aug_name} ({slot})")
-                                continue
-                            matched_aug = augments[matched_aug_idx]
-                            matched_color = None
-                            if (known_color and (matched_aug_idx, i, known_color) in y
-                                    and used_color_counts[known_color] < color_counts[known_color]
-                                    and (matched_aug_idx, i, known_color) not in locked_y_for_item):
-                                matched_color = known_color
-                            else:
-                                for c in color_counts.keys():
-                                    if used_color_counts[c] >= color_counts[c]:
-                                        continue
-                                    if augment_fits_slot(matched_aug['type'], c, matched_aug['name']):
-                                        if (matched_aug_idx, i, c) in y and (matched_aug_idx, i, c) not in locked_y_for_item:
-                                            matched_color = c
-                                            break
-                            if matched_color:
-                                prob += y[(matched_aug_idx, i, matched_color)] == 1
-                                used_color_counts[matched_color] += 1
-                                locked_y_for_item.add((matched_aug_idx, i, matched_color))
-                                locked_aug_counts[matched_aug_idx] += 1
-                                matched_pre_filled_augment_count += 1
-                            else:
-                                unmatched_pre_filled_augments.append(f"{aug_name} ({slot})")
-                        break
-
-    if pre_filled_filigrees and filigrees:
-        w_fils = pre_filled_filigrees.get('weapon', [])
-        a_fils = pre_filled_filigrees.get('artifact', [])
-
-        for fname in w_fils:
-            if not fname: continue
-            for idx, f in enumerate(filigrees):
-                if f['name'] == fname:
-                    prob += fw[idx] == 1
-                    break
-
-        for fname in a_fils:
-            if not fname: continue
-            for idx, f in enumerate(filigrees):
-                if f['name'] == fname:
-                    prob += fm[idx] == 1
-                    break
-
-    w_vars = {}
-    for k, tiers in sets.items():
-        for m in tiers.keys():
-            w_vars[(k, m)] = pulp.LpVariable(f"w_{safe_name(k)}_{m}", cat="Binary")
-
-    z = {}
-
-    # INV-7: occupancy is `<= 1`, never `== 1`. Leaving a slot empty is always a
-    # legal solution; the consolidation stage (§5) is what actively empties
-    # non-load-bearing slots once every tier goal is locked.
-    for slot in required_slots:
-        prob += pulp.lpSum([x[(i, s)] for (i, s) in x.keys() if s == slot]) <= 1
-
-    for i in range(len(items)):
-        prob += pulp.lpSum([x[(i, s)] for (item_idx, s) in x.keys() if item_idx == i]) <= 1
-
-    # Pre-existing carve-out from INV-7: if the pool contains any minor artifact,
-    # exactly one must be equipped. A DDO build rule, not a solver preference —
-    # do not relax it (EC-26), unless every slot with a minor-artifact candidate
-    # has already been locked to a non-minor item by pre_equipped.
-    minor_vars = []
-    locked_non_minor_slots = {s for (i, s) in locked_vars if not items[i].get('minor')}
-    locked_minor_count = sum(1 for (i, s) in locked_vars if items[i].get('minor'))
-    has_unblocked_minor = False
-    for i, item in enumerate(items):
-        if item['minor']:
-            for (item_idx, s) in x.keys():
-                if item_idx == i:
-                    minor_vars.append(x[(item_idx, s)])
-                    if s not in locked_non_minor_slots:
-                        has_unblocked_minor = True
-    if minor_vars and (locked_minor_count > 0 or has_unblocked_minor):
-        prob += pulp.lpSum(minor_vars) == max(1, locked_minor_count)
-
-    # docs/HARD_REQUIRED_SLOTS_SPEC.md — Weapon1 must always be filled
-    # (unconditional whenever it's a valid slot at all — build-type-agnostic,
-    # unlike the eligible-types narrowing above, which is opt-in per
-    # build_type/weapon_style and computed by solver.py).
-    # Weapon2 is only forced when require_weapon2 is set (runearm_use, or a
-    # caster weapon_style that needs a second weapon); the item pool for
-    # Weapon2 is expected to already be narrowed to the right type upstream
-    # (allowed_w2_list in parse_items), same as the existing Weapon1/Weapon2
-    # weapon-style filtering — this constraint only adds "must be exactly
-    # one", it doesn't itself pick which weapon type qualifies.
-    if 'Weapon1' in required_slots:
-        weapon1_vars = [x[(i, 'Weapon1')] for i in range(len(items)) if (i, 'Weapon1') in x]
-        if weapon1_vars:
-            prob += pulp.lpSum(weapon1_vars) == 1, "Weapon1_Always_Required"
-
-    # BUG FIX — Handwraps occupy both hands. weapon_style's twf_weapons list
-    # (solver.py) legitimately includes 'handwraps' — a monk's unarmed attack
-    # chain IS a two-weapon-fighting style for feat/enhancement purposes — so
-    # it is eligible for either Weapon1 OR Weapon2 exactly like a dagger or
-    # kukri, and BOTH slots draw from the same twf_weapons pool. But it is not
-    # one-handed: wherever it lands, the OTHER weapon slot must stay empty,
-    # the same way Two Handed Fighting's w2_list=['none'] already keeps
-    # Weapon2 empty for great swords/mauls/etc. Nothing upstream enforces that
-    # for handwraps specifically, because weapon_style narrows the CANDIDATE
-    # POOL for a slot, not what a particular chosen item implies about the
-    # other slot.
-    #
-    # Symmetric on purpose — a first version only checked handwraps-in-
-    # Weapon1, and the model duly moved handwraps INTO Weapon2 instead to
-    # keep collecting a same-slot-pool offhand's value in Weapon1 (caught by
-    # test_handwraps_lock_out_weapon2, which puts both items in
-    # ["Weapon1", "Weapon2"] to make exactly that escape route reachable).
-    #
-    # Modeled as two implications, not a slot removal, because they must hold
-    # regardless of which weapon_style produced the candidate pool (Two
-    # Weapon Fighting, or Single Weapon Fighting's non-swashbuckling
-    # fallback, both route through twf_weapons): if the model puts ANY
-    # handwraps item in one weapon slot, the other slot's own sum is forced
-    # to 0. Each weapon slot is capped at exactly one item
-    # (Weapon1_Always_Required, above, and the general per-slot <=1), so
-    # each handwraps-in-slot indicator is always 0 or 1 — no big-M needed.
-    handwraps_in_w1 = [x[(i, 'Weapon1')] for i, item in enumerate(items)
-                       if (item.get('weapon_type') or '').lower() == 'handwraps'
-                       and (i, 'Weapon1') in x]
-    handwraps_in_w2 = [x[(i, 'Weapon2')] for i, item in enumerate(items)
-                       if (item.get('weapon_type') or '').lower() == 'handwraps'
-                       and (i, 'Weapon2') in x]
-    if handwraps_in_w1:
-        weapon2_vars = [x[(i, 'Weapon2')] for i in range(len(items)) if (i, 'Weapon2') in x]
-        if weapon2_vars:
-            prob += (pulp.lpSum(weapon2_vars) <=
-                     1 - pulp.lpSum(handwraps_in_w1)), "Handwraps_In_W1_Locks_Weapon2"
-    if handwraps_in_w2:
-        weapon1_vars = [x[(i, 'Weapon1')] for i in range(len(items)) if (i, 'Weapon1') in x]
-        if weapon1_vars:
-            prob += (pulp.lpSum(weapon1_vars) <=
-                     1 - pulp.lpSum(handwraps_in_w2)), "Handwraps_In_W2_Locks_Weapon1"
-
-    # If the user pre-equipped a two-handed weapon, bow, or handwraps in Weapon1
-    # without pre-equipping Weapon2, Weapon2 cannot be occupied even if the
-    # selected weapon_style normally sets require_weapon2 (e.g. Dual Caster).
     two_handed_types = {
         'handwraps', 'quarterstaff', 'great axe', 'great sword',
         'falchion', 'maul', 'great club', 'longbow', 'shortbow',
     }
-    w1_locked_two_handed = any(
-        s == 'Weapon1' and (items[i].get('weapon_type') or '').lower() in two_handed_types
-        for (i, s) in locked_vars
+    w1_pre = pre_equipped_for_pool.get('Weapon1')
+    w1_pre_idx = item_idx_by_name.get(w1_pre) if w1_pre else None
+    w1_locked_two_handed = (
+        'Weapon1' in required_slots
+        and w1_pre_idx is not None
+        and 'Weapon1' in eligible_slots_by_item.get(w1_pre_idx, ())
+        and (items[w1_pre_idx].get('weapon_type') or '').lower() in two_handed_types
     )
-    if w1_locked_two_handed and not (pre_equipped or {}).get('Weapon2'):
+    if w1_locked_two_handed and not pre_equipped_for_pool.get('Weapon2'):
         require_weapon2 = False
-        weapon2_vars = [x[(i, 'Weapon2')] for i in range(len(items)) if (i, 'Weapon2') in x]
-        if weapon2_vars:
-            prob += pulp.lpSum(weapon2_vars) == 0, "Two_Handed_Pre_Equipped_Locks_Weapon2"
+        for sl in eligible_slots_by_item.values():
+            if 'Weapon2' in sl:
+                sl.remove('Weapon2')
 
-    if require_weapon2 and 'Weapon2' in required_slots:
-        weapon2_vars = [x[(i, 'Weapon2')] for i in range(len(items)) if (i, 'Weapon2') in x]
-        if weapon2_vars:
-            prob += pulp.lpSum(weapon2_vars) == 1, "Weapon2_Required"
+    # Prune empty slot lists after weapon restrictions.
+    eligible_slots_by_item = {i: sl for i, sl in eligible_slots_by_item.items() if sl}
 
-    # The raid-item cap is a SEARCH preference — a statement about what the
-    # solver may propose. A user-locked (pre_equipped) raid item must never
-    # make the model infeasible when raid_item_limit is 0 (or smaller than the
-    # number of locked raid items); instead, locked raid items count toward the
-    # cap and the effective limit is at least the number of locked raid items.
+    # Precompute augment color compatibility before dominance pruning & pooling.
+    all_item_colors = {c for it in items for c in (it.get('augments') or ())}
+    if enable_inline_augments:
+        for it in items:
+            for sl in it.get('inline_slots') or ():
+                for opt in sl.get('options') or ():
+                    for g in opt.get('grant_augments') or ():
+                        all_item_colors.add(g)
+
+    compatible_augs_by_color = {}
+    for color in all_item_colors:
+        compatible_augs_by_color[color] = [
+            aug_idx for aug_idx, aug in enumerate(augments)
+            if augment_fits_slot(aug.get('types') or aug['type'], color, aug['name'])
+        ]
+    compatible_aug_sets = {c: set(lst) for c, lst in compatible_augs_by_color.items()}
+
+    useful_colors = {c for c, lst in compatible_augs_by_color.items() if lst}
+    if gear_preference == "sun_moon_slots" or preserve_paradigms:
+        useful_colors.add('Sun')
+        useful_colors.add('Moon')
+    if enable_set_augments:
+        for aug in augments:
+            if aug.get('sets'):
+                for c in (aug.get('types') or [aug.get('type')]):
+                    if c:
+                        useful_colors.add(c)
+
+    active_set_names = {
+        k for k, tiers in sets.items()
+        if any(buffs for buffs in tiers.values())
+    }
+    if swap_config and swap_config.get('preserve_core_sets'):
+        for k, _m in swap_config.get('core_set_tiers') or ():
+            active_set_names.add(k)
+
+    pre_equipped_names = {
+        name for s, name in pre_equipped_for_pool.items()
+        if s in required_slots and name
+    }
+    pre_equipped_indices = {
+        item_idx_by_name[name] for name in pre_equipped_names
+        if name in item_idx_by_name
+    }
+
+    owned_lower = (
+        {n.strip().lower() for n in owned_names if n and n.strip()}
+        if owned_names is not None else None
+    )
+
+    cf_lower = (
+        {n.strip().lower() for n in (carry_forward_items or ()) if n and n.strip()}
+        if prefer_carry_forward and carry_forward_items else None
+    )
+
+    # 1. Exact item dominance pruning (computed over unpruned _augment_slot_budget later).
+    _prune_dominated_items(
+        items, eligible_slots_by_item, active_set_names, useful_colors,
+        pre_equipped_names, min_keep_k=min_keep_k,
+        preserve_paradigms=preserve_paradigms,
+        owned_lower=owned_lower,
+        owned_preference_mode=owned_preference_mode,
+        check_asf=(max_asf is not None),
+        check_ml=bool(prevent_augment_ml_bump),
+        carry_forward_lower=cf_lower,
+    )
+
+    # 2. Ring symmetry collapse when neither Ring_1 nor Ring_2 is pre_equipped (disabled in swap mode).
+    ring_pre_locked = bool(pre_equipped_for_pool.get('Ring_1')) or bool(pre_equipped_for_pool.get('Ring_2'))
+    ring_collapsed = (
+        not swap_config
+        and 'Ring_1' in required_slots
+        and 'Ring_2' in required_slots
+        and not ring_pre_locked
+    )
+    if ring_collapsed:
+        for i, sl in list(eligible_slots_by_item.items()):
+            if 'Ring_1' in sl and 'Ring_2' in sl:
+                collapsed_sl = []
+                seen_ring = False
+                for s in sl:
+                    if s in ('Ring_1', 'Ring_2'):
+                        if not seen_ring:
+                            collapsed_sl.append('Ring')
+                            seen_ring = True
+                    else:
+                        collapsed_sl.append(s)
+                eligible_slots_by_item[i] = collapsed_sl
+
+    x = {}
+    x_by_slot = collections.defaultdict(list)
+    x_by_item = collections.defaultdict(list)
+    for i, sl in eligible_slots_by_item.items():
+        for slot in sl:
+            var = pulp.LpVariable(f"x_{i}_{slot}", cat="Binary")
+            x[(i, slot)] = var
+            x_by_slot[slot].append((i, var))
+            x_by_item[i].append((slot, var))
+
+    item_equipped_expr = {
+        i: pulp.lpSum([v for _, v in svs])
+        for i, svs in x_by_item.items()
+    }
+
+    locked_vars = set()
+    swap_vars = {}
+    swap_mode = bool(swap_config)
+    swappable_base_slot_var = {}
+    if swap_config:
+        base_eq = swap_config.get('base_equipped') or {}
+        allowed_swaps = {s for s in (swap_config.get('allowed_swap_slots') or required_slots) if s in required_slots}
+        max_swaps = int(_clamp(int(swap_config.get('max_swapped_slots') or 2), 1, max(1, len(allowed_swaps))))
+        for s in required_slots:
+            base_name = base_eq.get(s)
+            i_base = item_idx_by_name.get(base_name) if base_name else None
+            if s not in allowed_swaps:
+                if i_base is not None and (i_base, s) in x:
+                    prob += x[(i_base, s)] == 1, f"SwapPin_{s}"
+                    locked_vars.add((i_base, s))
+                elif x_by_slot.get(s):
+                    prob += pulp.lpSum([v for _, v in x_by_slot[s]]) == 0, f"SwapEmpty_{s}"
+            else:
+                if i_base is not None and (i_base, s) in x:
+                    swap_v = pulp.LpVariable(f"swapped_{safe_name(s)}", cat="Binary")
+                    prob += swap_v == 1 - x[(i_base, s)], f"SwapInd_{s}"
+                    swap_vars[s] = swap_v
+                    swappable_base_slot_var[(s, i_base)] = x[(i_base, s)]
+                elif x_by_slot.get(s):
+                    swap_v = pulp.LpVariable(f"swapped_{safe_name(s)}", cat="Binary")
+                    prob += swap_v == pulp.lpSum([v for _, v in x_by_slot[s]]), f"SwapInd_{s}"
+                    swap_vars[s] = swap_v
+        if swap_vars:
+            prob += pulp.lpSum(swap_vars.values()) <= max_swaps, "Max_Swap_Slots"
+    elif pre_equipped:
+        for slot, eq_name in pre_equipped.items():
+            if slot in required_slots and eq_name:
+                i = item_idx_by_name.get(eq_name)
+                if i is not None and (i, slot) in x:
+                    prob += x[(i, slot)] == 1
+                    locked_vars.add((i, slot))
+
+    aug_idx_by_name = {}
+    for idx, a in enumerate(augments):
+        aug_idx_by_name.setdefault(a['name'], idx)
+
+    y_locked = {}
+    locked_item_color_used = collections.Counter()
+    matched_pre_filled_augment_count = 0
+    unmatched_pre_filled_augments = []
+    locked_aug_counts = collections.Counter()
+    locked_set_aug_counts = collections.Counter()
+    locked_sup_items = set()
+    pinned_inline_choices = set()  # (item_idx, ia_pos, opt_name_lower)
+
+    if pre_filled_augments and pre_equipped_for_pool:
+        for slot, aug_entry in pre_filled_augments.items():
+            if slot in required_slots and slot in pre_equipped_for_pool:
+                eq_name = pre_equipped_for_pool[slot]
+                i = item_idx_by_name.get(eq_name)
+                if i is None or i not in x_by_item:
+                    continue
+                item = items[i]
+                if isinstance(aug_entry, dict):
+                    pairs = []
+                    for k, v in aug_entry.items():
+                        if isinstance(v, list):
+                            for name in v:
+                                pairs.append((k, name))
+                        else:
+                            pairs.append((k, v))
+                else:
+                    pairs = [(None, aug_name) for aug_name in aug_entry]
+                color_counts = collections.Counter(item['augments'])
+                used_color_counts = collections.Counter()
+                locked_y_for_item = set()
+                swappable_var = swappable_base_slot_var.get((slot, i))
+                used_inline_pos = set()
+
+                for known_color, aug_name in pairs:
+                    if not aug_name:
+                        continue
+                    matched_aug_idx = aug_idx_by_name.get(aug_name)
+                    if matched_aug_idx is None:
+                        # Check inline craftable slots on item `i` before flagging unmatched.
+                        matched_inline = None
+                        if enable_inline_augments and item.get('inline_slots'):
+                            c_l = aug_name.strip().lower()
+                            k_l = (known_color or '').strip().lower()
+                            cands = sorted(
+                                item['inline_slots'],
+                                key=lambda sl: (0 if sl['type'].strip().lower() == k_l else 1, sl['pos']),
+                            )
+                            for sl in cands:
+                                if sl['pos'] in used_inline_pos:
+                                    continue
+                                if any(o['name'].strip().lower() == c_l for o in sl.get('options') or ()):
+                                    matched_inline = (sl['pos'], c_l)
+                                    break
+                        if matched_inline is not None:
+                            used_inline_pos.add(matched_inline[0])
+                            pinned_inline_choices.add((i, matched_inline[0], matched_inline[1]))
+                            matched_pre_filled_augment_count += 1
+                        else:
+                            unmatched_pre_filled_augments.append(f"{aug_name} ({slot})")
+                        continue
+                    matched_aug = augments[matched_aug_idx]
+                    aug_types = matched_aug.get('types') or matched_aug['type']
+                    matched_color = None
+                    if (known_color
+                            and matched_aug_idx in compatible_aug_sets.get(known_color, ())
+                            and used_color_counts[known_color] < color_counts[known_color]
+                            and (matched_aug_idx, i, known_color) not in locked_y_for_item):
+                        matched_color = known_color
+                    else:
+                        for c in color_counts:
+                            if used_color_counts[c] >= color_counts[c]:
+                                continue
+                            if (matched_aug_idx in compatible_aug_sets.get(c, ())
+                                    and augment_fits_slot(aug_types, c, matched_aug['name'])
+                                    and (matched_aug_idx, i, c) not in locked_y_for_item):
+                                matched_color = c
+                                break
+                    if matched_color:
+                        y_var = pulp.LpVariable(
+                            f"y_{matched_aug_idx}_{i}_{safe_name(matched_color)}",
+                            cat="Binary",
+                        )
+                        y_locked[(matched_aug_idx, i, matched_color)] = y_var
+                        if swappable_var is not None:
+                            prob += y_var == swappable_var
+                        else:
+                            prob += y_var == 1
+                        used_color_counts[matched_color] += 1
+                        locked_item_color_used[(i, matched_color)] += 1
+                        locked_y_for_item.add((matched_aug_idx, i, matched_color))
+                        locked_aug_counts[matched_aug_idx] += 1
+                        if matched_aug.get('suppress_set_bonus'):
+                            locked_sup_items.add(i)
+                        for s_name in matched_aug.get('sets') or ():
+                            locked_set_aug_counts[(matched_aug_idx, s_name)] = (
+                                locked_set_aug_counts.get((matched_aug_idx, s_name), 0) + 1
+                            )
+                        matched_pre_filled_augment_count += 1
+                    else:
+                        unmatched_pre_filled_augments.append(f"{aug_name} ({slot})")
+
+    # 3. Partition unlocked augments into Class 0 (pooled), Class 1 (multi-copy set), Class 2 (suppressing Raid).
+    active_colors = sorted(set(all_item_colors))
+    u = {}
+    q_aug = {}
+    augs_by_sig = collections.defaultdict(list)
+    class1_augs = []
+    class2_suppress_augs = []
+    set_aug_set_contrib = collections.defaultdict(list)
+
+    for aug_idx, aug in enumerate(augments):
+        aug_sets = [s for s in (aug.get('sets') or ()) if s in active_set_names]
+        if enable_set_augments and aug.get('sets'):
+            if aug.get('suppress_set_bonus'):
+                if aug_sets:
+                    class2_suppress_augs.append(aug_idx)
+                continue
+            elif aug_sets or aug.get('buffs'):
+                class1_augs.append(aug_idx)
+                continue
+
+        if locked_aug_counts[aug_idx] > 0:
+            continue
+        sig_colors = frozenset(c for c in active_colors if aug_idx in compatible_aug_sets.get(c, ()))
+        if not sig_colors:
+            continue
+        aug_ml = int(aug.get('ml') or 0) if prevent_augment_ml_bump else 0
+        u[aug_idx] = pulp.LpVariable(f"u_{aug_idx}", cat="Binary")
+        augs_by_sig[(sig_colors, aug_ml)].append(aug_idx)
+
+    # Inline craftable choices (<ItemAugment><Augment>) per ordinal item slot
+    inline_choices = {}
+    grant_cap_terms = collections.defaultdict(list)
+    inline_set_terms = collections.defaultdict(list)
+    inline_item_set_vars = collections.defaultdict(list)
+
+    if enable_inline_augments:
+        pinned_map = {(ii, pos): oname for (ii, pos, oname) in pinned_inline_choices}
+        for i in sorted(x_by_item.keys()):
+            inline_slots = items[i].get('inline_slots')
+            if not inline_slots:
+                continue
+            eq_expr_i = item_equipped_expr[i]
+            item_ml_node = int(items[i].get('ml') or 0) if prevent_augment_ml_bump else 0
+            for sl in inline_slots:
+                ia_pos = sl['pos']
+                pinned_name_l = pinned_map.get((i, ia_pos))
+                kept_opts = []
+                seen_fp = set()
+                for opt in sl.get('options') or ():
+                    is_pin = bool(pinned_name_l and opt['name'].strip().lower() == pinned_name_l)
+                    rel_sets = tuple(sorted(s for s in (opt.get('sets') or ()) if s in active_set_names))
+                    has_val = bool(opt.get('buffs')) or bool(rel_sets) or bool(opt.get('grant_augments'))
+                    if not is_pin and not has_val:
+                        continue
+                    if not is_pin:
+                        fp = (
+                            tuple(sorted(opt.get('buffs') or ())),
+                            rel_sets,
+                            tuple(sorted(opt.get('grant_augments') or ())),
+                        )
+                        if fp in seen_fp:
+                            continue
+                        seen_fp.add(fp)
+                    kept_opts.append((opt, is_pin))
+                if not kept_opts:
+                    continue
+                slot_vars = []
+                for o_idx, (opt, is_pin) in enumerate(kept_opts):
+                    c_var = pulp.LpVariable(f"inl_{i}_{ia_pos}_{o_idx}", cat="Binary")
+                    inline_choices[(i, ia_pos, o_idx)] = {
+                        'var': c_var,
+                        'item_idx': i,
+                        'slot_type': sl['type'],
+                        'opt': opt,
+                    }
+                    slot_vars.append(c_var)
+                    if is_pin:
+                        prob += c_var == eq_expr_i
+                    for g_col in opt.get('grant_augments') or ():
+                        grant_cap_terms[(g_col, item_ml_node)].append(c_var)
+                    for s_name in opt.get('sets') or ():
+                        inline_set_terms[s_name].append(c_var)
+                        inline_item_set_vars[i].append(c_var)
+                prob += pulp.lpSum(slot_vars) <= eq_expr_i, f"InlineExcl_{i}_{ia_pos}"
+
+    y = dict(y_locked)
+    for aug_idx, u_var in u.items():
+        y[(aug_idx, -1, 'pool')] = u_var
+
+    # Class 1 & Class 2 bounded copy-count variables
+    sup_vars = {}
+    sup_cols = {}
+    sup_demand_terms = collections.defaultdict(list)
+    if enable_set_augments and (class1_augs or class2_suppress_augs):
+        for aug_idx in class1_augs:
+            aug = augments[aug_idx]
+            compat_cols = [c for c in active_colors if aug_idx in compatible_aug_sets.get(c, ())]
+            if not compat_cols:
+                continue
+            item_supply = sum(
+                max(0, sum(1 for col in (items[i].get('augments') or ()) if col in compat_cols)
+                    - sum(locked_item_color_used.get((i, col), 0) for col in compat_cols))
+                for i in x_by_item
+            )
+            max_tier_need = max(
+                (m for s_name in (aug.get('sets') or ()) for m in sets.get(s_name, {}).keys()),
+                default=1,
+            )
+            bound = min(max_tier_need, max(0, item_supply))
+            if bound <= 0:
+                continue
+            q_var = pulp.LpVariable(f"qaug_{aug_idx}", lowBound=0, upBound=bound, cat="Integer")
+            q_aug[aug_idx] = q_var
+            for s_name in set(aug.get('sets') or ()):
+                set_aug_set_contrib[s_name].append((q_var, bound))
+            if aug.get('buffs'):
+                u_var = pulp.LpVariable(f"u_{aug_idx}", cat="Binary")
+                u[aug_idx] = u_var
+                y[(aug_idx, -1, 'pool')] = u_var
+                prob += u_var <= q_var
+                prob += q_var <= bound * u_var
+
+            sig_c = frozenset(compat_cols)
+            aug_ml = int(aug.get('ml') or 0) if prevent_augment_ml_bump else 0
+            augs_by_sig[(sig_c, aug_ml)].append(('q', aug_idx, q_var))
+
+        if class2_suppress_augs:
+            min_r_ml = min(int(augments[a].get('ml') or 0) for a in class2_suppress_augs)
+            for i in sorted(x_by_item.keys()):
+                if i in locked_sup_items:
+                    continue
+                item_ml = int(items[i].get('ml') or 0)
+                if prevent_augment_ml_bump and item_ml < min_r_ml:
+                    continue
+                item_col_cnt = collections.Counter(items[i].get('augments') or ())
+                free_gen = [
+                    c for c in _GENERIC_AUGMENT_COLORS
+                    if item_col_cnt.get(c, 0) - locked_item_color_used.get((i, c), 0) > 0
+                ]
+                if not free_gen:
+                    continue
+                sup_i = pulp.LpVariable(f"sup_{i}", cat="Binary")
+                sup_vars[i] = sup_i
+                prob += sup_i <= item_equipped_expr[i], f"SupEq_{i}"
+                if i in inline_item_set_vars:
+                    prob += pulp.lpSum(inline_item_set_vars[i]) <= item_equipped_expr[i] - sup_i, f"SupInlSet_{i}"
+                ml_node = item_ml if prevent_augment_ml_bump else 0
+                if len(free_gen) == 1:
+                    sup_demand_terms[(free_gen[0], ml_node)].append(sup_i)
+                else:
+                    cols_i = []
+                    for c in free_gen:
+                        sc_var = pulp.LpVariable(f"supcol_{i}_{safe_name(c)}", lowBound=0, cat="Continuous")
+                        sup_cols[(i, c)] = sc_var
+                        sup_demand_terms[(c, ml_node)].append(sc_var)
+                        cols_i.append(sc_var)
+                    prob += pulp.lpSum(cols_i) == sup_i, f"SupCol_{i}"
+
+            total_sup_supply = len(sup_vars)
+            active_r = []
+            for a_idx in class2_suppress_augs:
+                aug = augments[a_idx]
+                max_tier_need = max(
+                    (m for s_name in (aug.get('sets') or ()) for m in sets.get(s_name, {}).keys()),
+                    default=3,
+                )
+                already_locked = sum(
+                    cnt for (la, _sn), cnt in locked_set_aug_counts.items() if la == a_idx
+                )
+                rem_cap = min(max(0, max_tier_need - already_locked), total_sup_supply)
+                if rem_cap <= 0:
+                    continue
+                q_var = pulp.LpVariable(f"qaug_{a_idx}", lowBound=0, upBound=rem_cap, cat="Integer")
+                q_aug[a_idx] = q_var
+                active_r.append(a_idx)
+                for s_name in set(aug.get('sets') or ()):
+                    set_aug_set_contrib[s_name].append((q_var, rem_cap))
+            if sup_vars and active_r:
+                prob += (
+                    pulp.lpSum([q_aug[a_idx] for a_idx in active_r])
+                    == pulp.lpSum(sup_vars.values()),
+                    "Sup_RaidAug_Coupling",
+                )
+                if prevent_augment_ml_bump:
+                    thresholds = sorted({int(augments[a_idx].get('ml') or 0) for a_idx in active_r})
+                    for thr in thresholds:
+                        lhs = [q_aug[a_idx] for a_idx in active_r if int(augments[a_idx].get('ml') or 0) >= thr]
+                        rhs = [sv for ii, sv in sup_vars.items() if int(items[ii].get('ml') or 0) >= thr]
+                        prob += pulp.lpSum(lhs) <= pulp.lpSum(rhs), f"SupML_{thr}"
+            elif sup_vars:
+                prob += pulp.lpSum(sup_vars.values()) == 0, "Sup_Zero"
+
+    fw = {}
+    fm = {}
+    fil_idx_by_name = {}
+    for idx, f in enumerate(filigrees):
+        fil_idx_by_name.setdefault(f['name'], idx)
+        fw[idx] = pulp.LpVariable(f"fw_{idx}", cat="Binary")
+        fm[idx] = pulp.LpVariable(f"fm_{idx}", cat="Binary")
+
+    pf_fils = (swap_config.get('base_filigrees') if swap_config else pre_filled_filigrees) or {}
+    if pf_fils and filigrees:
+        w_fils = pf_fils.get('weapon', [])
+        a_fils = pf_fils.get('artifact', [])
+
+        for fname in w_fils:
+            if not fname:
+                continue
+            idx = fil_idx_by_name.get(fname)
+            if idx is not None:
+                prob += fw[idx] == 1
+
+        for fname in a_fils:
+            if not fname:
+                continue
+            idx = fil_idx_by_name.get(fname)
+            if idx is not None:
+                prob += fm[idx] == 1
+
+    x_items_by_set = collections.defaultdict(set)
+    x_by_set = collections.defaultdict(list)
+    for i, svs in x_by_item.items():
+        if i in locked_sup_items:
+            continue
+        vars_i = [v for _, v in svs]
+        for k in set(items[i].get('sets') or ()):
+            x_items_by_set[k].add(i)
+            x_by_set[k].extend(vars_i)
+
+    fil_by_set = collections.defaultdict(list)
+    for idx, f in enumerate(filigrees):
+        f_sets = f.get('sets') or ([f['set']] if f.get('set') else [])
+        for k in set(f_sets):
+            if k:
+                fil_by_set[k].append(idx)
+
+    def _set_pieces_expr_and_max(k):
+        items_k = x_items_by_set.get(k, set())
+        aug_c = set_aug_set_contrib.get(k, ())
+        inl_c = inline_set_terms.get(k, ())
+        locked_aug_k = sum(cnt for (_a, sn), cnt in locked_set_aug_counts.items() if sn == k)
+        fil_k = fil_by_set.get(k, ()) if filigrees else ()
+        max_p = (
+            len(items_k)
+            + (2 * len(fil_k))
+            + sum(b for _v, b in aug_c)
+            + len(inl_c)
+            + locked_aug_k
+        )
+        pieces = pulp.lpSum(x_by_set.get(k, ()))
+        if sup_vars:
+            sup_k = [sup_vars[i] for i in items_k if i in sup_vars]
+            if sup_k:
+                pieces -= pulp.lpSum(sup_k)
+        if aug_c:
+            pieces += pulp.lpSum([qv for qv, _b in aug_c])
+        if inl_c:
+            pieces += pulp.lpSum(inl_c)
+        if locked_aug_k:
+            pieces += locked_aug_k
+        if fil_k:
+            pieces += pulp.lpSum([fw[idx] + fm[idx] for idx in fil_k])
+        return pieces, max_p
+
+    w_vars = {}
+    set_pieces_exprs = {}
+    for k, tiers in sets.items():
+        pieces, max_pieces = _set_pieces_expr_and_max(k)
+        surviving_tiers = [m for m, buffs in tiers.items() if buffs and max_pieces >= m]
+        if not surviving_tiers:
+            continue
+        set_pieces_exprs[k] = pieces
+        k_safe = safe_name(k)
+        for m in surviving_tiers:
+            w_var = pulp.LpVariable(f"w_{k_safe}_{m}", cat="Binary")
+            w_vars[(k, m)] = w_var
+            prob += m * w_var <= pieces
+
+    if swap_config and swap_config.get('preserve_core_sets'):
+        for k_core, m_core in swap_config.get('core_set_tiers') or ():
+            if k_core in set_pieces_exprs:
+                pieces_k = set_pieces_exprs[k_core]
+            else:
+                pieces_k, _mp = _set_pieces_expr_and_max(k_core)
+            prob += pieces_k >= int(m_core), f"SwapKeepSet_{safe_name(k_core)}_{int(m_core)}"
+
+    z = {}
+
+    for slot in required_slots:
+        if ring_collapsed and slot in ('Ring_1', 'Ring_2'):
+            continue
+        if x_by_slot[slot]:
+            prob += pulp.lpSum([v for _, v in x_by_slot[slot]]) <= 1
+    if ring_collapsed and x_by_slot.get('Ring'):
+        prob += pulp.lpSum([v for _, v in x_by_slot['Ring']]) <= 2
+
+    for i, eq_expr in item_equipped_expr.items():
+        prob += eq_expr <= 1
+
+    minor_item_indices = [i for i in x_by_item if items[i].get('minor')]
+    minor_vars = []
+    locked_non_minor_slots = {s for (i, s) in locked_vars if not items[i].get('minor')}
+    locked_minor_count = sum(1 for (i, s) in locked_vars if items[i].get('minor'))
+    has_unblocked_minor = False
+    for i in minor_item_indices:
+        for s, var in x_by_item[i]:
+            minor_vars.append(var)
+            if s == 'Ring':
+                if 'Ring_1' not in locked_non_minor_slots or 'Ring_2' not in locked_non_minor_slots:
+                    has_unblocked_minor = True
+            elif s not in locked_non_minor_slots:
+                has_unblocked_minor = True
+    if minor_vars and (locked_minor_count > 0 or has_unblocked_minor):
+        prob += pulp.lpSum(minor_vars) == max(1, locked_minor_count)
+
+    if 'Weapon1' in required_slots and x_by_slot['Weapon1']:
+        prob += pulp.lpSum([v for _, v in x_by_slot['Weapon1']]) == 1, "Weapon1_Always_Required"
+
+    handwraps_in_w1 = [
+        v for i, v in x_by_slot.get('Weapon1', ())
+        if (items[i].get('weapon_type') or '').lower() == 'handwraps'
+    ]
+    handwraps_in_w2 = [
+        v for i, v in x_by_slot.get('Weapon2', ())
+        if (items[i].get('weapon_type') or '').lower() == 'handwraps'
+    ]
+    if handwraps_in_w1 and x_by_slot.get('Weapon2'):
+        w2_all = [v for _, v in x_by_slot['Weapon2']]
+        prob += (pulp.lpSum(w2_all) <= 1 - pulp.lpSum(handwraps_in_w1)), "Handwraps_In_W1_Locks_Weapon2"
+    if handwraps_in_w2 and x_by_slot.get('Weapon1'):
+        w1_all = [v for _, v in x_by_slot['Weapon1']]
+        prob += (pulp.lpSum(w1_all) <= 1 - pulp.lpSum(handwraps_in_w2)), "Handwraps_In_W2_Locks_Weapon1"
+
+    if require_weapon2 and 'Weapon2' in required_slots and x_by_slot.get('Weapon2'):
+        prob += pulp.lpSum([v for _, v in x_by_slot['Weapon2']]) == 1, "Weapon2_Required"
+
     if raid_item_limit is not None and raid_item_limit >= 0:
-        raid_vars = []
-        locked_raid_count = sum(1 for (i, s) in locked_vars if items[i].get('is_raid'))
-        for i, item in enumerate(items):
-            if item.get('is_raid'):
-                raid_vars.extend([x[(item_idx, s)] for (item_idx, s) in x.keys() if item_idx == i])
+        raid_vars = [
+            v for i, svs in x_by_item.items() if items[i].get('is_raid')
+            for _, v in svs
+        ]
+        locked_raid_count = sum(1 for (i, _s) in locked_vars if items[i].get('is_raid'))
         if raid_vars:
             prob += pulp.lpSum(raid_vars) <= max(raid_item_limit, locked_raid_count), "Max_Raid_Items"
 
-    for i, item in enumerate(items):
-        color_counts = collections.Counter(item['augments'])
-        for color, limit in color_counts.items():
-            valid_y = [y[(a, item_idx, c)] for (a, item_idx, c) in y.keys() if item_idx == i and c == color]
-            item_is_equipped = pulp.lpSum([x[(item_idx, s)] for (item_idx, s) in x.keys() if item_idx == i])
-            if valid_y:
-                prob += pulp.lpSum(valid_y) <= limit * item_is_equipped
+    if max_asf is not None:
+        asf_pairs = []
+        for (i, s), var in x.items():
+            asf_v = int(items[i].get('asf') or 0)
+            if asf_v > 0 and s in ('Armor', 'Weapon2'):
+                asf_pairs.append((var, asf_v))
+        if asf_pairs:
+            locked_asf_sum = sum(int(items[i].get('asf') or 0) for (i, s) in locked_vars if s in ('Armor', 'Weapon2'))
+            effective_max_asf = max(int(max_asf), locked_asf_sum)
+            if locked_asf_sum > int(max_asf):
+                hard_slot_notes.append(
+                    f"Locked items have combined Arcane Spell Failure {locked_asf_sum}%, exceeding limit {int(max_asf)}%."
+                )
+            prob += pulp.LpAffineExpression(asf_pairs) <= effective_max_asf, "Max_Combined_ASF"
 
-    # Prevents the SEARCH from slotting the identical augment into every
-    # compatible color across the whole gearset. Unconditional now, because
-    # this model only ever searches — augments like Solar/Lunar Gems are
-    # craftable in multiple copies, so a gearset a user actually has can
-    # legitimately carry the same augment name twice, and evaluating one goes
-    # through rules.evaluate, which has no constraints to be unsatisfiable
-    # against (0.5.1 Phase 4).
-    for a in range(len(augments)):
-        prob += pulp.lpSum([y[(aug_idx, i, c)] for (aug_idx, i, c) in y.keys() if aug_idx == a]) <= max(1, locked_aug_counts[a])
+    # Build (color, ml_node) supply & demand flow equations
+    ml_nodes = (
+        sorted({int(items[i].get('ml') or 0) for i in x_by_item})
+        if prevent_augment_ml_bump else [0]
+    )
+    demand_terms = collections.defaultdict(list)
+    for (k, ml_t), lst in sup_demand_terms.items():
+        demand_terms[(k, ml_t)].extend(lst)
+
+    for sig_idx, (sig, aug_ml) in enumerate(
+        sorted(augs_by_sig.keys(), key=lambda key: (len(key[0]), sorted(key[0]), key[1]))
+    ):
+        aug_entries = augs_by_sig[(sig, aug_ml)]
+        supply_vars = [
+            entry[2] if isinstance(entry, tuple) else u[entry]
+            for entry in aug_entries
+        ]
+        target_nodes = [
+            (c, ml_n)
+            for c in sorted(sig)
+            for ml_n in ml_nodes
+            if (not prevent_augment_ml_bump) or ml_n >= aug_ml
+        ]
+        if not target_nodes:
+            prob += pulp.lpSum(supply_vars) == 0, f"AugInfeas_{sig_idx}"
+            continue
+        if len(target_nodes) == 1:
+            demand_terms[target_nodes[0]].extend(supply_vars)
+        else:
+            flow_vars = []
+            for c, ml_n in target_nodes:
+                f_var = pulp.LpVariable(
+                    f"aflow_{sig_idx}_{safe_name(c)}_{ml_n}",
+                    lowBound=0,
+                    cat="Continuous",
+                )
+                flow_vars.append(f_var)
+                demand_terms[(c, ml_n)].append(f_var)
+            prob += (
+                pulp.lpSum(flow_vars) == pulp.lpSum(supply_vars),
+                f"AugFlow_{sig_idx}",
+            )
+
+    item_color_counts = {
+        i: collections.Counter(items[i].get('augments') or ())
+        for i in x_by_item
+    }
+    for c in active_colors:
+        for ml_n in ml_nodes:
+            d_terms = demand_terms.get((c, ml_n))
+            if not d_terms:
+                continue
+            cap_pairs = []
+            for i, svs in x_by_item.items():
+                if prevent_augment_ml_bump and int(items[i].get('ml') or 0) != ml_n:
+                    continue
+                free_cnt = item_color_counts[i].get(c, 0) - locked_item_color_used.get((i, c), 0)
+                if free_cnt > 0:
+                    for _slot, var in svs:
+                        cap_pairs.append((var, free_cnt))
+            rhs = pulp.LpAffineExpression(cap_pairs) if cap_pairs else 0
+            g_terms = grant_cap_terms.get((c, ml_n))
+            if g_terms:
+                rhs = rhs + pulp.lpSum(g_terms)
+            prob += (
+                pulp.lpSum(d_terms) <= rhs,
+                f"AugCap_{safe_name(c)}_{ml_n}",
+            )
 
     if filigrees:
-        base_name_groups = collections.defaultdict(list)
-        for idx, f in enumerate(filigrees):
-            base_name_groups[f['base_name']].append(idx)
-
-        for base_name, idx_list in base_name_groups.items():
-            if len(idx_list) > 1:
-                prob += pulp.lpSum([fw[idx] for idx in idx_list]) <= 1
-                prob += pulp.lpSum([fm[idx] for idx in idx_list]) <= 1
-
         prob += pulp.lpSum(fw.values()) <= MAX_WEAPON_FILIGREES
 
+        locked_art_count = len((pf_fils or {}).get('artifact') or [])
         max_fm_slots_expr = []
-        for i, item in enumerate(items):
-            if item['minor']:
-                slots_for_item = 3
-                if item['name'] == "Epic Voice of the Master":
-                    slots_for_item = 1
-                elif item.get('ml', 0) >= 33:
-                    slots_for_item = 5
-                elif item.get('ml', 0) >= 31:
-                    slots_for_item = 4
-                elif item.get('ml', 0) >= 30:
-                    slots_for_item = 3
+        for i in minor_item_indices:
+            item = items[i]
+            if item['name'] == "Epic Voice of the Master":
+                item_cap = 1
+            elif item.get('ml', 0) >= 33:
+                item_cap = 5
+            elif item.get('ml', 0) >= 29:
+                item_cap = 3
+            elif item.get('ml', 0) >= 20:
+                item_cap = 1
+            else:
+                item_cap = 0
 
-                item_equipped_var = pulp.lpSum([x[(item_idx, s)] for (item_idx, s) in x.keys() if item_idx == i])
-                max_fm_slots_expr.append(slots_for_item * item_equipped_var)
+            slots_for_item = min(max(0, int(art_slots)), item_cap) if art_slots is not None else item_cap
+            slots_for_item = max(slots_for_item, locked_art_count)
+            max_fm_slots_expr.append(slots_for_item * item_equipped_expr[i])
 
         if max_fm_slots_expr:
             prob += pulp.lpSum(fm.values()) <= pulp.lpSum(max_fm_slots_expr)
         else:
             prob += pulp.lpSum(fm.values()) <= 0
 
-    for k, tiers in sets.items():
-        pieces = pulp.lpSum([x[(i, s)] for (i, s) in x.keys() if k in items[i]['sets']])
-        if filigrees:
-            pieces += pulp.lpSum([fw[idx] + fm[idx] for idx, f in enumerate(filigrees) if k in (f.get('sets') or [f.get('set')])])
-
-        for m in tiers.keys():
-            prob += m * w_vars[(k, m)] <= pieces
-
     # ---- sources, upper bounds, usable priorities -------------------------
-    sources = build_sources(items, sets, augments, filigrees, x, y, fw, fm, w_vars)
+    sources = build_sources(
+        items, sets, augments, filigrees, x, y, fw, fm, w_vars,
+        inline_choices=inline_choices if enable_inline_augments else None,
+    )
 
-    ub_all = compute_stat_upper_bounds(sources, items, required_slots, caps, True)
-    ub_nofil = compute_stat_upper_bounds(sources, items, required_slots, caps, False)
+    ub_all = compute_stat_upper_bounds(
+        sources, items, required_slots, caps, True, baseline_by_stat_bt=baseline_by_stat_bt
+    )
+    ub_nofil = compute_stat_upper_bounds(
+        sources, items, required_slots, caps, False, baseline_by_stat_bt=baseline_by_stat_bt
+    )
 
-    # ---- "maximize colorless slots first" UB override --------------------
-    # For tier >= 3 stats where a colorless-compatible augment provides a
-    # value within 1 of the max item value, cap UB_s so n_s reaches 1.0
-    # via the augment alone. This makes the solver not seek items
-    # specifically for these stats — diamonds/festive augments handle them.
     colorless_covered_notes = []
     if maximize_colorless_first:
+        colorless_aug_names = {
+            a['name'] for a in augments
+            if 'colorless' in {str(t).strip().lower() for t in (a.get('types') or [a['type']])}
+            or COLORLESS_AUGMENT_NAME_PATTERN.match(a['name'].strip())
+        }
         tier_of_stat = {e.stat: e.tier for e in entries}
+        sources_by_stat = collections.defaultdict(list)
         colorless_ub_overrides = {}
         for (stat, b_type), srclist in sources.items():
+            sources_by_stat[stat].append((b_type, srclist))
             tier = tier_of_stat.get(stat)
             if tier is None or tier < 3:
                 continue
@@ -1279,31 +2006,35 @@ def create_model(items, sets, augments, filigrees, entries, art_slots, required_
                            if origin == 'item'), default=0.0)
             max_colorless = max(
                 (val for val, var, sname, origin in srclist
-                 if origin == 'augment'
-                 and COLORLESS_AUGMENT_NAME_PATTERN.match(sname.strip())),
+                 if origin == 'augment' and sname in colorless_aug_names),
                 default=0.0)
             if max_colorless > 0 and max_colorless >= max_item - 1:
                 colorless_ub_overrides[(stat, b_type)] = max_colorless
 
         if colorless_ub_overrides:
+            aug_budget = _augment_slot_budget(items, required_slots)
             for ub_dict in (ub_all, ub_nofil):
                 for stat in list(ub_dict.keys()):
                     tier = tier_of_stat.get(stat)
                     if tier is None or tier < 3:
                         continue
                     replacement = 0.0
-                    for (s, bt), srclist in sources.items():
-                        if s != stat or not srclist:
+                    seen_bts = set()
+                    for bt, srclist in sources_by_stat.get(stat, ()):
+                        seen_bts.add(bt)
+                        b_val = baseline_by_stat_bt.get((stat, bt), 0.0)
+                        if not srclist and b_val <= 0:
                             continue
-                        if (s, bt) in colorless_ub_overrides:
-                            replacement += colorless_ub_overrides[(s, bt)]
+                        if (stat, bt) in colorless_ub_overrides:
+                            replacement += max(colorless_ub_overrides[(stat, bt)], b_val)
                         elif _is_stacking(bt):
-                            eligible = srclist
-                            replacement += _stacking_family_bound(
-                                eligible, required_slots,
-                                _augment_slot_budget(items, required_slots))
+                            replacement += b_val + _stacking_family_bound(
+                                srclist, required_slots, aug_budget)
                         else:
-                            replacement += max(t[0] for t in srclist)
+                            replacement += max(max(t[0] for t in srclist), b_val)
+                    for (bs_stat, bs_bt), b_val in baseline_by_stat_bt.items():
+                        if bs_stat == stat and bs_bt not in seen_bts:
+                            replacement += b_val
                     if replacement > 0:
                         if stat in caps:
                             replacement = min(replacement, float(caps[stat]))
@@ -1313,9 +2044,6 @@ def create_model(items, sets, augments, filigrees, entries, art_slots, required_
                     f"'{stat}' ({b_type}): colorless augment covers "
                     f"{aug_val:.0f} of max {max((v for v, _, _, o in sources[(stat, b_type)] if o == 'item'), default=0):.0f}")
 
-    # EC-4: a priority stat with zero sources in the parsed pool is excluded
-    # from every goal, from tier-4 breadth, and from weight normalization (so
-    # the remaining weights still sum to 1).
     usable_entries = [e for e in entries if e.stat in ub_all]
     unmatched = [e.stat for e in entries if e.stat not in ub_all]
     weights = compute_tier_weights(usable_entries)
@@ -1335,9 +2063,6 @@ def create_model(items, sets, augments, filigrees, entries, art_slots, required_
             "Pre-filled augment(s) not credited (no matching augment data found): "
             + ", ".join(unmatched_pre_filled_augments))
 
-    # §15.3 / EC-29: the composite double-counts against its components. The
-    # frontend is responsible for blocking the combination; the backend only
-    # surfaces it rather than silently computing both.
     listed = {e.stat.lower() for e in entries}
     if WEAPON_STAT_COMPOSITE in listed and (listed & WEAPON_COMPOSITE_COMPONENTS):
         notes.append(
@@ -1353,35 +2078,35 @@ def create_model(items, sets, augments, filigrees, entries, art_slots, required_
     dn_vars = {}
     z_nofil = {}
 
-    for (stat, b_type), srclist in sources.items():
+    all_stat_bt_keys = sorted(set(sources.keys()) | set(baseline_by_stat_bt.keys()))
+    for (stat, b_type) in all_stat_bt_keys:
+        srclist = sources.get((stat, b_type), ())
+        b_val = baseline_by_stat_bt.get((stat, b_type), 0.0)
+        if not srclist and b_val <= 0:
+            continue
         z_counter += 1
         z_var = pulp.LpVariable(f"z_{z_counter}_{safe_name(stat)}_{safe_name(b_type)}", lowBound=0)
         z[(stat, b_type)] = z_var
 
         if _is_stacking(b_type):
-            expr = []
+            expr = [val * var for val, var, _sn, _orig in srclist]
             for val, var, sname, origin in srclist:
-                expr.append(val * var)
                 sources_tracking[(stat, b_type)].append((var, val, sname, origin))
-            prob += z_var == pulp.lpSum(expr)
+            prob += z_var == (b_val + pulp.lpSum(expr) if b_val > 0 else pulp.lpSum(expr))
         else:
-            deltas = []
-            entry_list = []
-            for val, var, sname, origin in srclist:
-                d_var = pulp.LpVariable(f"d_{source_counter}", cat="Binary")
-                source_counter += 1
-                prob += d_var <= var
-                deltas.append(val * d_var)
-                entry_list.append((d_var, var, val, origin))
-                sources_tracking[(stat, b_type)].append((d_var, val, sname, origin))
-
-            prob += pulp.lpSum([e[0] for e in entry_list]) <= 1
+            entry_list, deltas, ordered_items, source_counter = _build_bucketed_selectors(
+                prob, srclist, "d", source_counter, baseline_val=b_val
+            )
+            for d_var, items_in_bucket in ordered_items:
+                if not items_in_bucket and b_val > 0:
+                    sources_tracking[(stat, b_type)].append(
+                        (d_var, b_val, baseline_labels.get((stat, b_type), "Build Baseline"), 'baseline')
+                    )
+                for _var, v, sname, origin in items_in_bucket:
+                    sources_tracking[(stat, b_type)].append((d_var, v, sname, origin))
             prob += z_var == pulp.lpSum(deltas)
             d_vars[(stat, b_type)] = entry_list
 
-        # z_nofil is materialized only where it can differ from z: the stat is
-        # tier >= 2 AND at least one of its sources is a filigree. Otherwise it
-        # aliases z outright — no extra variables, no extra constraints.
         tier = tier_of.get(stat)
         has_filigree = any(t[3] == 'filigree' for t in srclist)
         if tier is None or tier < 2 or not has_filigree:
@@ -1391,31 +2116,27 @@ def create_model(items, sets, augments, filigrees, entries, art_slots, required_
         sub = [t for t in srclist if t[3] != 'filigree']
         zn_var = pulp.LpVariable(f"zn_{z_counter}_{safe_name(stat)}_{safe_name(b_type)}", lowBound=0)
         if not sub:
-            prob += zn_var == 0
+            prob += zn_var == b_val
         elif _is_stacking(b_type):
-            prob += zn_var == pulp.lpSum([val * var for val, var, _s, _o in sub])
+            expr_nf = [val * var for val, var, _s, _o in sub]
+            prob += zn_var == (b_val + pulp.lpSum(expr_nf) if b_val > 0 else pulp.lpSum(expr_nf))
         else:
-            # A SEPARATE d' family is required: the max over the non-filigree
-            # subset differs from the max over the full set.
-            dn_list = []
-            for val, var, _sname, origin in sub:
-                dn_var = pulp.LpVariable(f"dn_{source_counter}", cat="Binary")
-                source_counter += 1
-                prob += dn_var <= var
-                dn_list.append((dn_var, var, val, origin))
-            prob += pulp.lpSum([e[0] for e in dn_list]) <= 1
-            prob += zn_var == pulp.lpSum([val * dv for dv, _v, val, _o in dn_list])
+            dn_list, dn_deltas, _dn_items, source_counter = _build_bucketed_selectors(
+                prob, sub, "dn", source_counter, baseline_val=b_val
+            )
+            prob += zn_var == pulp.lpSum(dn_deltas)
             dn_vars[(stat, b_type)] = dn_list
 
         z_nofil[(stat, b_type)] = zn_var
 
-    # ---- n_s: normalized attainment (§3.5, supersedes capped_var) ----------
+    # ---- n_s: normalized excess-over-baseline attainment (§3.5) ------------
     by_stat = collections.defaultdict(list)
     for (stat, b_type) in z.keys():
         by_stat[stat].append(b_type)
 
     n = {}
     upper_bounds = {}
+    headroom = {}
     for e in usable_entries:
         stat = e.stat
         if stat in n:
@@ -1424,17 +2145,45 @@ def create_model(items, sets, augments, filigrees, entries, art_slots, required_
         src = z if tier == 1 else z_nofil
         total = pulp.lpSum([src[(stat, bt)] for bt in by_stat.get(stat, [])])
         ub = ub_all[stat] if tier == 1 else ub_nofil.get(stat, UB_FLOOR)
+        b_tot = float(baseline_totals.get(stat, 0.0))
+        hr = max(0.0, ub - b_tot)
 
         n_var = pulp.LpVariable(f"n_{safe_name(stat)}", lowBound=0, upBound=1.0)
-        # Written multiplied out — never divide inside the LP.
-        prob += ub * n_var <= total
+        if b_tot <= 0.0:
+            prob += ub * n_var <= total
+        elif hr > 1e-9:
+            prob += hr * n_var <= total - b_tot
+        else:
+            prob += n_var == (1.0 if (ub > 0 and b_tot >= ub - 1e-6) else 0.0)
         n[stat] = n_var
         upper_bounds[stat] = ub
+        headroom[stat] = hr
 
         if tier >= 2 and ub <= UB_FLOOR and ub_all.get(stat, 0.0) > UB_FLOOR:
             notes.append(
                 f"'{stat}' (tier {tier}) is only obtainable from filigrees, which "
                 f"tiers 2+ do not consider; it contributes 0 to its tier goal.")
+
+    # ---- Stage-0 minimum floor soft slacks --------------------------------
+    floor_slack = {}
+    floor_targets = {}
+    floor_goal_terms = []
+    has_floors = False
+    for e in entries:
+        if e.min_floor is None or float(e.min_floor) <= 0:
+            continue
+        if e.stat in floor_slack:
+            continue
+        req_fl = float(e.min_floor)
+        has_floors = True
+        floor_targets[e.stat] = req_fl
+        slack_v = pulp.LpVariable(f"flslack_{safe_name(e.stat)}", lowBound=0, upBound=req_fl, cat="Continuous")
+        floor_slack[e.stat] = slack_v
+        tot_disp = pulp.lpSum([z[(e.stat, bt)] for bt in by_stat.get(e.stat, [])])
+        prob += tot_disp + slack_v >= req_fl, f"MinFloor_{safe_name(e.stat)}"
+        w_f = (1.0 + 0.1 * max(0, 6 - e.tier)) / (1.0 + 0.1 * e.order)
+        floor_goal_terms.append(-(w_f / req_fl) * slack_v)
+    floor_goal = pulp.lpSum(floor_goal_terms) if floor_goal_terms else None
 
     # ---- tier-4 breadth binaries (§3.7) -----------------------------------
     present = {}
@@ -1446,27 +2195,19 @@ def create_model(items, sets, augments, filigrees, entries, art_slots, required_
 
         theta = WEAPON_TIER4_BASELINES.get(stat.lower())
         if theta is not None:
-            # §15.6 — a weapon is essentially always equipped, so a bare
-            # presence check would make present_s trivially 1. Use the corpus
-            # baseline over the display-truth total instead.
             total = pulp.lpSum([z[(stat, bt)] for bt in by_stat.get(stat, [])])
             prob += theta * p_var <= total
         else:
-            # "At least one credited source". Only the <= direction is enforced:
-            # stage 4 maximizes M_TIER4 * Sum(present), so the solver sets
-            # present_s = 1 wherever it is legal. Consequence: present_s is an
-            # objective-side breadth indicator, and after stages where tier 4 is
-            # not in the objective its value is only whatever the lock forces.
             indicators = []
             for bt in by_stat.get(stat, []):
                 key = (stat, bt)
                 if _is_stacking(bt):
-                    indicators.extend([var for val, var, _s, _o in sources[key] if val > 0])
+                    indicators.extend([var for val, var, _s, _o in sources.get(key, ()) if val > 0])
                 else:
-                    # Use the DISPLAY d family, not d', so a filigree can credit
-                    # a tier-4 stat.
-                    indicators.extend([dv for dv, _v, val, _o in d_vars.get(key, []) if val > 0])
-            if indicators:
+                    indicators.extend([dv for dv, svs, val, _isfixed in d_vars.get(key, ()) if val > 0 and svs])
+            if e.cap and baseline_totals.get(stat, 0.0) >= float(e.cap):
+                prob += p_var == 1
+            elif indicators:
                 prob += p_var <= pulp.lpSum(indicators)
             else:
                 prob += p_var == 0
@@ -1486,41 +2227,78 @@ def create_model(items, sets, augments, filigrees, entries, art_slots, required_
     # ---- consolidation penalty P (§3.9) -----------------------------------
     penalty_item = pulp.lpSum(list(x.values()))
 
-    # (var - d_var) is exactly 1 when a source is equipped but contributes
-    # nothing — a precise linear "wasted stat instance" indicator needing zero
-    # new variables.
-    #
-    # Two mandatory restrictions:
-    #   1. Non-stacking bonus types only — d_vars holds exactly those. For
-    #      stacking/Mythic/Reaper every equipped source legitimately adds to the
-    #      total, and penalizing multiplicity there fights the maximization the
-    #      user asked for.
-    #   2. origin != 'set'. A set-bonus w_var costs no slot and is free to sit
-    #      at 0; penalizing it would let consolidation suppress a harmless-but-
-    #      real set bonus and permanently destroy displayed stats.
-    #
-    # The orchestrator's per-stat rho_s weight is dropped: every source in
-    # `sources` already belongs to a user-listed priority stat (they only exist
-    # because normalize_stat_name matched), so rho_s == 1 for all of them.
-    #
-    # Known false positive, flagged not hidden: an item equipped for stat X that
-    # incidentally carries a redundant Enhancement bonus to stat Y is charged
-    # for the duplicate even though nothing wasteful happened. Accepted — the
-    # linear form is cheap and a `useful_i` binary per item is not worth the
-    # model growth.
     dup_terms = []
-    for entry_list in d_vars.values():
-        for d_var, src_var, _val_, origin in entry_list:
-            if origin in ('item', 'augment', 'filigree'):
-                dup_terms.append(src_var - d_var)
+    for (stat, b_type), srclist in sources.items():
+        if _is_stacking(b_type):
+            continue
+        nonset_vars = [var for _v, var, _sn, orig in srclist if orig != 'set']
+        if not nonset_vars:
+            continue
+        nonset_d = [
+            d_var for d_var, _bvars, _val_, is_fixed in d_vars.get((stat, b_type), ())
+            if not is_fixed
+        ]
+        dup_terms.extend(nonset_vars)
+        for d_var in nonset_d:
+            dup_terms.append(-d_var)
     penalty_dup = pulp.lpSum(dup_terms)
 
+    # ---- soft acquisition penalties (owned_preference_mode, raid_penalty) --
+    has_prefer = (owned_preference_mode == 'prefer' and owned_lower is not None)
+    unowned_w = float(_clamp(float(unowned_item_penalty or 0.0), 0.0, 1.0)) if has_prefer else 0.0
+    raid_w = float(_clamp(float(raid_item_penalty or 0.0), 0.0, 1.0))
+    locked_slots_set = {s for (_i, s) in locked_vars}
+
+    p_unowned_vars = []
+    if has_prefer:
+        for i, svs in x_by_item.items():
+            if i in pre_equipped_indices:
+                continue
+            if items[i]['name'].strip().lower() not in owned_lower:
+                for _s, v in svs:
+                    p_unowned_vars.append(v)
+
+    p_raid_vars = []
+    if raid_w > 0:
+        for i, svs in x_by_item.items():
+            if items[i].get('is_raid'):
+                for s, v in svs:
+                    if (i, s) not in locked_vars:
+                        p_raid_vars.append(v)
+
+    denom = max(1, len(required_slots))
+    tie_parts = []
+    tier_parts = []
+    cons_parts = []
+    if p_unowned_vars:
+        p_u_expr = pulp.lpSum(p_unowned_vars)
+        tie_parts.append(1e-6 * p_u_expr)
+        if unowned_w > 0:
+            tier_parts.append((unowned_w / denom) * p_u_expr)
+        cons_parts.append(max(2.0, 2.0 + 4.0 * unowned_w) * p_u_expr)
+    if p_raid_vars:
+        p_r_expr = pulp.lpSum(p_raid_vars)
+        tie_parts.append(1e-6 * p_r_expr)
+        if raid_w > 0:
+            tier_parts.append((raid_w / denom) * p_r_expr)
+        cons_parts.append(max(1.5, 1.5 + 4.0 * raid_w) * p_r_expr)
+
+    cf_vars = []
+    if cf_lower:
+        for i, svs in x_by_item.items():
+            if i in pre_equipped_indices:
+                continue
+            if items[i]['name'].strip().lower() in cf_lower:
+                for _s, v in svs:
+                    cf_vars.append(v)
+    if cf_vars:
+        cons_parts.append(-0.5 * pulp.lpSum(cf_vars))
+
+    soft_penalty_tie = pulp.lpSum(tie_parts) if tie_parts else pulp.lpSum([])
+    soft_penalty_tier = pulp.lpSum(tier_parts) if tier_parts else pulp.lpSum([])
+    soft_penalty_cons = pulp.lpSum(cons_parts) if cons_parts else pulp.lpSum([])
+
     # ---- filigree tie-break B (§3.8) --------------------------------------
-    # Replaces the deleted FILIGREE_BIAS_SCALE block. Filigrees are already
-    # first-class sources in `sources`, so stage 1 values them directly through
-    # z; keeping the old bias term would double-count every filigree's tier-1
-    # contribution. B is present ONLY in the consolidation stage, after every
-    # G_t is locked, so it can only fill otherwise-free filigree slots (INV-4).
     filigree_tiebreak = pulp.lpSum([])
     if filigrees:
         scores = []
@@ -1540,22 +2318,11 @@ def create_model(items, sets, augments, filigrees, entries, art_slots, required_
             ])
 
     # ---- §3.11 gear preference bonus ----------------------------------------
-    preference_bonus = pulp.lpSum([])
-    if gear_preference == "set_bonuses" and w_vars:
-        preference_bonus = EPS_SET_PREF * pulp.lpSum(list(w_vars.values()))
-    elif gear_preference == "sun_moon_slots":
-        sun_moon_terms = []
-        for i, item in enumerate(items):
-            sm_count = sum(1 for c in item.get('augments', []) if c in ('Sun', 'Moon'))
-            if sm_count > 0:
-                for (item_idx, s), var in x.items():
-                    if item_idx == i:
-                        sun_moon_terms.append(sm_count * var)
-        if sun_moon_terms:
-            preference_bonus = EPS_SUNMOON_PREF * pulp.lpSum(sun_moon_terms)
-
-    # create_model deliberately sets NO objective (INV-5): each stage installs
-    # its own via prob.setObjective().
+    preference_bonus = _compute_preference_bonus(
+        items, item_equipped_expr, w_vars, gear_preference
+    )
+    if cf_vars:
+        preference_bonus = preference_bonus + EPS_CARRY_FORWARD * pulp.lpSum(cf_vars)
 
     return Model(
         prob=prob, x=x, y=y, fw=fw, fm=fm, w_vars=w_vars,
@@ -1571,6 +2338,27 @@ def create_model(items, sets, augments, filigrees, entries, art_slots, required_
         tier_of=tier_of, caps=caps, sources=dict(sources),
         upper_bounds_all=ub_all, upper_bounds_nofil=ub_nofil,
         notes=notes,
+        item_equipped_expr=item_equipped_expr,
+        pre_equipped_indices=pre_equipped_indices,
+        q_aug=q_aug,
+        sup_vars=sup_vars,
+        sup_cols=sup_cols,
+        locked_sup_items=locked_sup_items,
+        inline_choices=inline_choices,
+        floor_goal=floor_goal,
+        floor_slack=floor_slack,
+        floor_targets=floor_targets,
+        has_floors=has_floors,
+        soft_penalty_tie=soft_penalty_tie,
+        soft_penalty_tier=soft_penalty_tier,
+        soft_penalty_cons=soft_penalty_cons,
+        swap_vars=swap_vars,
+        swap_mode=swap_mode,
+        baseline_bonuses=list(baseline_bonuses or ()),
+        baseline_by_stat_bt=baseline_by_stat_bt,
+        baseline_totals=baseline_totals,
+        headroom=headroom,
+        prevent_augment_ml_bump=bool(prevent_augment_ml_bump),
     )
 
 
@@ -1608,10 +2396,14 @@ def _glpk_cmd(tmlim=None, msg=1):
     if not glpsol_path:
         raise RuntimeError(
             "glpsol not found. Set GLPSOL_PATH, or install GLPK so 'glpsol' is on PATH.")
-    log_dir = os.path.dirname(glpsol_path) or "."
-    if not os.access(log_dir, os.W_OK):
-        import tempfile
-        log_dir = tempfile.gettempdir()
+    env_log_dir = (os.environ.get("DDO_SOLVER_LOG_DIR") or "").strip()
+    if env_log_dir and os.path.isdir(env_log_dir) and os.access(env_log_dir, os.W_OK):
+        log_dir = env_log_dir
+    else:
+        log_dir = os.path.dirname(glpsol_path) or "."
+        if not os.access(log_dir, os.W_OK):
+            import tempfile
+            log_dir = tempfile.gettempdir()
     options = ["--log", os.path.join(log_dir, "solver_progress.log")]
     if tmlim:
         # GLPK's --tmlim takes integer seconds.
@@ -1619,12 +2411,52 @@ def _glpk_cmd(tmlim=None, msg=1):
     return pulp.GLPK_CMD(msg=msg, path=glpsol_path, options=options)
 
 
-def _has_incumbent(prob):
-    """True iff every LpVariable carries a value.
+def resolve_solver_backend():
+    """Return active MIP solver backend ('highs', 'glpk', or None).
+    Honors DDO_SOLVER ('auto', 'highs', 'glpk')."""
+    pref = (os.environ.get("DDO_SOLVER") or "auto").strip().lower()
+    if pref == "glpk":
+        return "glpk" if resolve_glpsol_path() else None
+    if pref == "highs":
+        try:
+            return "highs" if pulp.HiGHS(msg=False).available() else None
+        except Exception:
+            return None
+    try:
+        if pulp.HiGHS(msg=False).available():
+            return "highs"
+    except Exception:
+        pass
+    return "glpk" if resolve_glpsol_path() else None
 
-    PuLP's mapping of a --tmlim-truncated GLPK run to LpStatus varies by
-    version, so `status == 1` is not trustworthy (§4.6). This explicit test is.
+
+def _make_solver(tmlim=None, msg=0):
+    backend = resolve_solver_backend()
+    if backend == "highs":
+        kwargs = {
+            "msg": bool(msg),
+            "gapRel": 1e-6,
+            "threads": min(4, os.cpu_count() or 1),
+        }
+        if tmlim is not None:
+            kwargs["timeLimit"] = float(max(1.0, float(tmlim)))
+        return pulp.HiGHS(**kwargs)
+    if backend == "glpk":
+        return _glpk_cmd(tmlim=tmlim, msg=msg)
+    raise RuntimeError(
+        "No MIP solver backend available (highspy unavailable and glpsol not found).")
+
+
+def _has_incumbent(prob):
+    """True iff solver produced a usable incumbent and every LpVariable has a value.
+
+    Checks status/sol_status so HiGHS/GLPK timeouts without an incumbent cannot pass
+    through stale variable values.
     """
+    if getattr(prob, "status", None) == pulp.LpStatusNotSolved:
+        return False
+    if getattr(prob, "sol_status", None) == pulp.LpSolutionNoSolutionFound:
+        return False
     for v in prob.variables():
         if v.varValue is None:
             return False
@@ -1647,9 +2479,16 @@ def _restore(prob, snap):
 
 def _solve(prob, tmlim):
     try:
-        return prob.solve(_glpk_cmd(tmlim))
+        status = prob.solve(_make_solver(tmlim=tmlim, msg=0))
     except Exception:
+        for v in prob.variables():
+            v.varValue = None
         return pulp.LpStatusNotSolved
+    if (status == pulp.LpStatusNotSolved
+            or getattr(prob, "sol_status", pulp.LpSolutionOptimal) == pulp.LpSolutionNoSolutionFound):
+        for v in prob.variables():
+            v.varValue = None
+    return status
 
 
 def _lock_tolerance(value):
@@ -1700,11 +2539,16 @@ def _lock_check_tolerance(value):
                                         abs(value) * LOCK_CHECK_SLACK_REL)
 
 
-def _first_lock_violation(model, locked):
-    """The lowest locked tier whose goal no longer holds, or None."""
+def _first_lock_violation(model, locked, locked_floors=None):
+    """The lowest locked tier (or 'floor') whose goal no longer holds, or None."""
     for j in sorted(locked):
         if _goal_value(model.goals[j]) < locked[j] - _lock_check_tolerance(locked[j]):
             return j
+    if locked_floors:
+        for stat, locked_slack in locked_floors.items():
+            sv = model.floor_slack.get(stat)
+            if sv is not None and _val(sv) > locked_slack + _lock_check_tolerance(locked_slack):
+                return f"floor:{stat}"
     return None
 
 
@@ -1713,21 +2557,38 @@ def _goal_value(expr):
     return 0.0 if v is None else float(v)
 
 
+def _goal_upper_bound(model, tier):
+    tier_weights = model.weights.get(tier, {})
+    mag_ub = sum(w for s, w in tier_weights.items() if s in model.n)
+    if tier == 4:
+        breadth_scale = 1.0 + sum(tier_weights.values())
+        breadth_ub = sum(1.0 for s in tier_weights if s in model.present)
+        return breadth_scale * breadth_ub + mag_ub
+    return mag_ub
+
+
 def _fold_objective(model, pending):
-    """§4.6 — carry every not-yet-locked tier goal, most significant first."""
+    """§4.6 — carry every not-yet-locked tier goal, most significant first, with
+    dynamic coefficients exceeding the lower tiers' exact combined upper bound."""
     if len(pending) == 1:
         return model.goals[pending[0]]
-    count = len(pending)
-    return pulp.lpSum([
-        (M_FOLD ** (count - i - 1)) * model.goals[t]
-        for i, t in enumerate(pending)
-    ])
+    terms = []
+    ub_lower = 0.0
+    for t in reversed(pending):
+        coeff = 1.0 if not terms else max(M_FOLD, ub_lower + 1.0)
+        terms.append(coeff * model.goals[t])
+        ub_lower += coeff * _goal_upper_bound(model, t)
+    return pulp.lpSum(terms)
 
 
 def _tie_penalty(model):
-    return (LAMBDA_ITEM_TIE * model.penalty_item
+    base = (LAMBDA_ITEM_TIE * model.penalty_item
             + LAMBDA_DUP_TIE * model.penalty_dup
             - model.preference_bonus)
+    soft_tie = getattr(model, "soft_penalty_tie", None)
+    if soft_tie is not None and len(soft_tie) > 0:
+        base = base + soft_tie
+    return base
 
 
 def _stage_budgets(tiers, max_search_time):
@@ -1806,8 +2667,55 @@ def solve_tiered(model, max_search_time, out_file):
     carry = 0.0
     pending = []
     locked = {}
+    locked_floors = {}
     snap = None
     abort_stages = False
+
+    # ---- Stage 0: minimize soft floor shortfalls when min_floor is set ----
+    if getattr(model, "has_floors", False) and getattr(model, "floor_goal", None) is not None:
+        stage0_budget = _clamp(0.15 * total_budget, 2.0, min(15.0, 0.25 * total_budget))
+        prob.setObjective(model.floor_goal - _tie_penalty(model))
+        t0 = time.time()
+        status0 = _solve(prob, stage0_budget)
+        elapsed0 = time.time() - t0
+        carry += max(0.0, stage0_budget - elapsed0)
+
+        stage0 = {
+            "tier": 0,
+            "goalValue": None,
+            "status": "unknown",
+            "proven": False,
+            "budgetSeconds": round(stage0_budget, 2),
+            "elapsedSeconds": round(elapsed0, 2),
+            "folded": [],
+        }
+        if status0 == pulp.LpStatusInfeasible:
+            return {"failed": True,
+                    "reason": "Solver could not find a valid combination of gear that "
+                              "satisfies all of your constraints. Try clearing some locked "
+                              "items or reducing requirements."}
+        if _has_incumbent(prob):
+            sol_status0 = getattr(prob, "sol_status", pulp.LpSolutionOptimal)
+            stage0["proven"] = (status0 == pulp.LpStatusOptimal and sol_status0 == pulp.LpSolutionOptimal)
+            stage0["status"] = "optimal" if stage0["proven"] else "time_limited"
+            stage0["goalValue"] = round(_goal_value(model.floor_goal), 6)
+            for stat, sv in model.floor_slack.items():
+                achieved_slack = max(0.0, _val(sv))
+                locked_floors[stat] = achieved_slack
+                cname = f"stage_lock_floor_{safe_name(stat)}"
+                if cname not in prob.constraints:
+                    prob += (sv <= achieved_slack + _lock_tolerance(achieved_slack), cname)
+            snap = _snapshot(prob)
+            report["stages"].append(stage0)
+        else:
+            stage0["status"] = "no_incumbent"
+            report["stages"].append(stage0)
+            report["degraded"] = True
+            note0 = (f"Floor pre-stage produced no incumbent within its {stage0_budget:.1f}s budget; "
+                     f"continuing without hard floor locks.")
+            if out_file:
+                out_file.write("!! " + note0 + "\n")
+            report["notes"].append(note0)
 
     for k, tier in enumerate(tiers):
         if abort_stages:
@@ -1815,7 +2723,11 @@ def solve_tiered(model, max_search_time, out_file):
         pending.append(tier)
         budget = budgets[k] + carry
 
-        prob.setObjective(_fold_objective(model, pending) - _tie_penalty(model))
+        tier_obj = _fold_objective(model, pending) - _tie_penalty(model)
+        soft_tier = getattr(model, "soft_penalty_tier", None)
+        if soft_tier is not None and len(soft_tier) > 0 and max(pending) >= 2:
+            tier_obj = tier_obj - soft_tier
+        prob.setObjective(tier_obj)
 
         t0 = time.time()
         status = _solve(prob, budget)
@@ -1833,7 +2745,7 @@ def solve_tiered(model, max_search_time, out_file):
         }
 
         if status == pulp.LpStatusInfeasible:
-            if k == 0:
+            if k == 0 and snap is None:
                 return {"failed": True,
                         "reason": "Solver could not find a valid combination of gear that "
                                   "satisfies all of your constraints. Try clearing some locked "
@@ -1877,7 +2789,7 @@ def solve_tiered(model, max_search_time, out_file):
         # _lock_check_tolerance(), NOT _lock_tolerance(); see the former's
         # docstring for why using the constraint's own tolerance here made this
         # guard fire on essentially every stage.
-        violated = _first_lock_violation(model, locked)
+        violated = _first_lock_violation(model, locked, locked_floors)
         if violated is not None:
             note = (f"Tier {tier} stage returned a solution violating the tier {violated} lock "
                     f"(unexplained solver deviation); restored the last-good solution.")
@@ -1890,7 +2802,8 @@ def solve_tiered(model, max_search_time, out_file):
             _restore(prob, snap)
             continue
 
-        stage["proven"] = (status == pulp.LpStatusOptimal)
+        sol_status = getattr(prob, "sol_status", pulp.LpSolutionOptimal)
+        stage["proven"] = (status == pulp.LpStatusOptimal and sol_status == pulp.LpSolutionOptimal)
         stage["status"] = "optimal" if stage["proven"] else "time_limited"
         stage["goalValue"] = round(_goal_value(model.goals[tier]), 6)
 
@@ -1917,21 +2830,37 @@ def solve_tiered(model, max_search_time, out_file):
         pre_cons = snap
         pre_cons_items = _equipped_count(model)
         cons_budget += carry
-        prob.setObjective(
-            -(LAMBDA_ITEM * model.penalty_item + LAMBDA_DUP * model.penalty_dup)
-            + EPS_FIL * model.filigree_tiebreak
-            + model.preference_bonus
-        )
+        if getattr(model, "swap_mode", False):
+            cons_obj = (
+                -10.0 * pulp.lpSum(model.swap_vars.values())
+                - LAMBDA_DUP * model.penalty_dup
+                + EPS_FIL * model.filigree_tiebreak
+                + model.preference_bonus
+            )
+        else:
+            cons_obj = (
+                -(LAMBDA_ITEM * model.penalty_item + LAMBDA_DUP * model.penalty_dup)
+                + EPS_FIL * model.filigree_tiebreak
+                + model.preference_bonus
+            )
+        soft_cons = getattr(model, "soft_penalty_cons", None)
+        if soft_cons is not None and len(soft_cons) > 0:
+            cons_obj = cons_obj - soft_cons
+        prob.setObjective(cons_obj)
         t0 = time.time()
         status = _solve(prob, cons_budget)
         elapsed = time.time() - t0
 
-        cons = {"status": "optimal" if status == pulp.LpStatusOptimal else "time_limited",
+        cons_proven = (
+            status == pulp.LpStatusOptimal
+            and getattr(prob, "sol_status", pulp.LpSolutionOptimal) == pulp.LpSolutionOptimal
+        )
+        cons = {"status": "optimal" if cons_proven else "time_limited",
                 "elapsedSeconds": round(elapsed, 2),
                 "itemsEquipped": 0, "duplicateSources": 0}
 
         ok = _has_incumbent(prob) and status != pulp.LpStatusInfeasible
-        if ok and _first_lock_violation(model, locked) is not None:
+        if ok and _first_lock_violation(model, locked, locked_floors) is not None:
             ok = False
         if ok and pre_cons_items > 0 and _equipped_count(model) == 0:
             # EC-27 — structurally unreachable in practice; defensive only.
@@ -1989,66 +2918,133 @@ def _fix_binary(var):
 
 
 def reconcile_solution(model, tmlim=RECONCILE_TMLIM):
-    """§6 — fix the structural binaries, recompute w_vars deterministically, then
-    re-solve maximizing Sum(z). Mutates variable values in place.
+    """Recompute set tiers, display totals (z/z_nofil), non-stacking selectors,
+    attainment (n_s), floor slacks, and Tier-4 presence directly from solved binary choices."""
+    active_x = {k for k, v in model.x.items() if _val(v) > 0.5}
+    active_fw = {idx for idx, v in model.fw.items() if _val(v) > 0.5}
+    active_fm = {idx for idx, v in model.fm.items() if _val(v) > 0.5}
+    suppressed_items = set(getattr(model, "locked_sup_items", ()) or ())
+    for i, sv in (getattr(model, "sup_vars", None) or {}).items():
+        if _val(sv) > 0.5:
+            suppressed_items.add(i)
 
-    Problem being fixed: the only pressure pushing a non-stacking d_var to 1 is
-    the objective, so any stat with a zero objective coefficient leaves its z at
-    0 and realizedStats/allEffects under-report it. That is latent in a single
-    weighted solve but acute in every tier stage where only one tier is in the
-    objective, and in the consolidation stage where no goal is.
-    """
-    prob = model.prob
+    piece_counts = collections.Counter()
+    for i, _s in active_x:
+        if i in suppressed_items:
+            continue
+        for k in model.items[i].get('sets', ()) or ():
+            piece_counts[k] += 1
+    for (a_idx, ii, _col), y_var in model.y.items():
+        if ii >= 0 and _val(y_var) > 0.5:
+            for k in model.augments[a_idx].get('sets', ()) or ():
+                if k:
+                    piece_counts[k] += 1
+    for a_idx, qv in (getattr(model, "q_aug", None) or {}).items():
+        cnt = int(round(_val(qv)))
+        if cnt > 0:
+            for k in model.augments[a_idx].get('sets', ()) or ():
+                if k:
+                    piece_counts[k] += cnt
+    for meta in (getattr(model, "inline_choices", None) or {}).values():
+        if _val(meta['var']) > 0.5:
+            for k in meta['opt'].get('sets', ()) or ():
+                if k:
+                    piece_counts[k] += 1
+    for idx in active_fw:
+        f = model.filigrees[idx]
+        for k in (f.get('sets') or ([f['set']] if f.get('set') else [])):
+            if k:
+                piece_counts[k] += 1
+    for idx in active_fm:
+        f = model.filigrees[idx]
+        for k in (f.get('sets') or ([f['set']] if f.get('set') else [])):
+            if k:
+                piece_counts[k] += 1
 
-    # 1. Fix the structural binaries to their final solved values.
-    for var in list(model.x.values()) + list(model.y.values()) + \
-            list(model.fw.values()) + list(model.fm.values()) + list(model.present.values()):
-        _fix_binary(var)
-    for entry_list in model.dn_vars.values():
-        for dn_var, _src, _val_, _origin in entry_list:
-            _fix_binary(dn_var)
-
-    # 2. Recompute every w_vars[(k, m)] deterministically from the now-fixed
-    #    x / fw / fm. This is exact game truth and removes the LP's freedom to
-    #    leave w fractional or zero.
-    equipped = [i for (i, s), var in model.x.items() if _val(var) > 0.5]
     for (k, m), w_var in model.w_vars.items():
-        pieces = 0
-        for i in equipped:
-            if k in model.items[i].get('sets', []):
-                pieces += 1
-        for idx, f in enumerate(model.filigrees):
-            if k not in (f.get('sets') or [f.get('set')]):
-                continue
-            if idx in model.fw and _val(model.fw[idx]) > 0.5:
-                pieces += 1
-            if idx in model.fm and _val(model.fm[idx]) > 0.5:
-                pieces += 1
-        value = 1.0 if pieces >= m else 0.0
-        w_var.lowBound = value
-        w_var.upBound = value
-        w_var.varValue = value
+        w_var.varValue = 1.0 if piece_counts.get(k, 0) >= m else 0.0
 
-    # 3. Leave free: all display d vars, all z, all z_nofil, all n_s.
-    # 4. Maximize the sum of every z variable. `sources` is populated only from
-    #    buffs that normalize_stat_name matched against the user's priority
-    #    list, so the set of all z vars is already exactly the priority stats'
-    #    z vars — no additional filtering needed.
-    # 5. All tier_lock_* constraints stay in place; feasibility is guaranteed
-    #    because every lock is a >= on an expression non-decreasing in z.
-    #
-    # Sum(n_s) rides along in the objective. n_s is a pure follower — its only
-    # constraint is UB_s * n_s <= Z_s, so it can never trade against z — but
-    # without a coefficient the solver is free to leave it at the lock's
-    # tolerance floor, which would make the reported tierScores read
-    # V_t - tol_t instead of the value actually achieved.
-    prob.setObjective(pulp.lpSum(list(model.z.values()) + list(model.n.values())))
-    status = _solve(prob, tmlim)
+    totals_all = collections.defaultdict(float)
+    totals_nofil = collections.defaultdict(float)
+    positive_display = collections.Counter()
+    baseline_by_stat_bt = getattr(model, "baseline_by_stat_bt", None) or {}
+    all_keys = sorted(set(model.sources.keys()) | set(baseline_by_stat_bt.keys()))
 
-    # 6. Maximizing Sum(z) with all equipment fixed inflates nothing: the
-    #    max-over-non-stacking-sources rule IS the DDO stacking rule, so the LP
-    #    optimum is precisely the character's true total.
-    return status != pulp.LpStatusInfeasible and _has_incumbent(prob)
+    for (stat, b_type) in all_keys:
+        srclist = model.sources.get((stat, b_type), ())
+        b_val = baseline_by_stat_bt.get((stat, b_type), 0.0)
+        if not srclist and b_val <= 0:
+            continue
+        active_vals = [val for val, var, _sn, _orig in srclist if _val(var) > 0.5]
+        if _is_stacking(b_type):
+            z_val = b_val + sum(active_vals)
+        else:
+            candidates = ([b_val] if b_val > 0 else []) + active_vals
+            z_val = max(candidates, default=0.0)
+            chosen = False
+            for d_var, src_vars, val, _is_set in model.d_vars.get((stat, b_type), ()):
+                has_active = any(_val(sv) > 0.5 for sv in src_vars) if src_vars else (b_val > 0)
+                if not chosen and has_active and abs(val - z_val) < 1e-6:
+                    d_var.varValue = 1.0
+                    chosen = True
+                else:
+                    d_var.varValue = 0.0
+        model.z[(stat, b_type)].varValue = z_val
+        totals_all[stat] += z_val
+        if b_val > 0 or any(v > 0 for v in active_vals):
+            positive_display[stat] += 1
+
+        zn_var = model.z_nofil.get((stat, b_type))
+        if zn_var is not None and zn_var is not model.z[(stat, b_type)]:
+            active_nf = [
+                val for val, var, _sn, orig in srclist
+                if orig != 'filigree' and _val(var) > 0.5
+            ]
+            if _is_stacking(b_type):
+                zn_val = b_val + sum(active_nf)
+            else:
+                candidates_nf = ([b_val] if b_val > 0 else []) + active_nf
+                zn_val = max(candidates_nf, default=0.0)
+                chosen_nf = False
+                for dn_var, src_vars, val, _is_set in model.dn_vars.get((stat, b_type), ()):
+                    has_active = any(_val(sv) > 0.5 for sv in src_vars) if src_vars else (b_val > 0)
+                    if not chosen_nf and has_active and abs(val - zn_val) < 1e-6:
+                        dn_var.varValue = 1.0
+                        chosen_nf = True
+                    else:
+                        dn_var.varValue = 0.0
+            zn_var.varValue = zn_val
+            totals_nofil[stat] += zn_val
+        else:
+            totals_nofil[stat] += z_val
+
+    baseline_totals = getattr(model, "baseline_totals", None) or {}
+    headroom_map = getattr(model, "headroom", None) or {}
+    for stat, n_var in model.n.items():
+        ub = model.upper_bounds.get(stat, UB_FLOOR)
+        b_tot = float(baseline_totals.get(stat, 0.0))
+        hr = headroom_map.get(stat, max(0.0, ub - b_tot))
+        tier = model.tier_of.get(stat)
+        tot = totals_all[stat] if tier == 1 else totals_nofil[stat]
+        if b_tot <= 0.0:
+            n_var.varValue = min(1.0, max(0.0, tot / ub if ub > 0 else 0.0))
+        elif hr > 1e-9:
+            n_var.varValue = min(1.0, max(0.0, (tot - b_tot) / hr))
+        else:
+            n_var.varValue = 1.0 if (ub > 0 and b_tot >= ub - 1e-6) else 0.0
+
+    for stat, sv in (getattr(model, "floor_slack", None) or {}).items():
+        target = float((getattr(model, "floor_targets", None) or {}).get(stat, 0.0))
+        sv.varValue = max(0.0, min(target, target - totals_all[stat]))
+
+    for stat, p_var in model.present.items():
+        theta = WEAPON_TIER4_BASELINES.get(stat.lower())
+        if theta is not None:
+            p_var.varValue = 1.0 if totals_all[stat] >= theta else 0.0
+        else:
+            p_var.varValue = 1.0 if positive_display[stat] > 0 else 0.0
+
+    return True
 
 
 # ---------------------------------------------------------------------------
@@ -2151,8 +3147,7 @@ def _assign_augments_greedy(item, augments, used_names, base_contrib, marginal):
         for a_idx, aug in enumerate(augments):
             if aug['name'] in used:
                 continue
-            a_type = aug['type'].lower()
-            if not (a_type == color.lower() or color.lower() in a_type):
+            if not augment_fits_slot(aug.get('types') or aug['type'], color, aug['name']):
                 continue
             gain = 0.0
             for stat, b_type, val in aug['buffs']:
@@ -2439,7 +3434,7 @@ def _local_search_augments(item, augments, used_names, initial, evaluate, shortl
     for color in colors:
         pool = [a for a in augments
                 if a['name'] not in used_names
-                and augment_fits_slot(a['type'], color, a['name'])]
+                and augment_fits_slot(a.get('types') or a['type'], color, a['name'])]
         # Pre-filter by raw buff magnitude so the search stays cheap.
         pool.sort(key=lambda a: (-sum(abs(v) for _s, _b, v in a['buffs']), a['name']))
         compatible.append(pool[:shortlist])
@@ -2480,12 +3475,388 @@ def _local_search_augments(item, augments, used_names, initial, evaluate, shortl
 # Output
 # ---------------------------------------------------------------------------
 
-def run_optimization(items, sets, augments, filigrees, entries, out_file, cap, art_slots,
-                     raid_item_limit=None, pre_equipped=None, pre_filled_augments=None,
-                     pre_filled_filigrees=None, mode="optimize", max_search_time=DEFAULT_SEARCH_TIME,
-                     weapon1_eligible_types=None, weapon2_eligible_types=None, require_weapon2=False,
-                     maximize_colorless_first=False, gear_preference="balanced"):
-    # Required slots based on available items
+def _assign_pooled_augments(equipped_list, equipped_idx, augments, y,
+                            q_aug=None, sup_vars=None,
+                            prevent_ml_bump=False, granted_by_item=None):
+    """Map locked, Raid suppressing set, Class 1 multi-copy set, and pooled augments cleanly."""
+    locked_for_item = collections.defaultdict(list)
+    pool_aug_indices = []
+    for (a, ii, c), y_var in y.items():
+        if _val(y_var) <= 0.5:
+            continue
+        if ii >= 0:
+            locked_for_item[ii].append((a, c))
+        else:
+            # Skip Class 1 buff u-bridge variables represented via q_aug copy counts
+            if q_aug and a in q_aug:
+                continue
+            pool_aug_indices.append(a)
+
+    sup_aug_list = []
+    for a_idx, qv in sorted((q_aug or {}).items(), key=lambda t: t[0]):
+        cnt = int(round(_val(qv)))
+        if cnt <= 0:
+            continue
+        if augments[a_idx].get('suppress_set_bonus'):
+            sup_aug_list.extend([a_idx] * cnt)
+        else:
+            pool_aug_indices.extend([a_idx] * cnt)
+
+    assigned_by_slot = {slot: [] for slot, _it in equipped_list}
+    remaining_by_slot = {}
+    sup_slot_list = []
+    for slot, item in equipped_list:
+        ii = equipped_idx[slot]
+        remaining = list(item.get('augments') or ())
+        for la, lc in sorted(
+            locked_for_item.get(ii, ()),
+            key=lambda t: (t[1], augments[t[0]]['name'], t[0]),
+        ):
+            assigned_by_slot[slot].append((la, lc))
+            if lc in remaining:
+                remaining.remove(lc)
+        if granted_by_item and ii in granted_by_item:
+            remaining.extend(granted_by_item[ii])
+        remaining_by_slot[slot] = remaining
+        if sup_vars and ii in sup_vars and _val(sup_vars[ii]) > 0.5:
+            sup_slot_list.append((slot, item))
+
+    # Assign Class 2 Raid Set Augments onto sup_vars items using generic slots
+    if sup_aug_list and sup_slot_list:
+        sup_adj = {}
+        generic_set = set(_GENERIC_AUGMENT_COLORS)
+        for s_idx, a_idx in enumerate(sup_aug_list):
+            aug = augments[a_idx]
+            aug_ml = int(aug.get('ml') or 0)
+            atypes = aug.get('types') or aug['type']
+            aname = aug['name']
+            compat = []
+            for j, (slot, item) in enumerate(sup_slot_list):
+                item_ml = int(item.get('ml') or 0)
+                if prevent_ml_bump and aug_ml > item_ml:
+                    continue
+                if any(
+                    col in generic_set and augment_fits_slot(atypes, col, aname)
+                    for col in remaining_by_slot[slot]
+                ):
+                    compat.append(j)
+            compat.sort(key=lambda j: (
+                int(sup_slot_list[j][1].get('ml') or 0) if prevent_ml_bump else 0,
+                sup_slot_list[j][0],
+            ))
+            sup_adj[s_idx] = compat
+
+        sup_sorted = sorted(
+            range(len(sup_aug_list)),
+            key=lambda s_idx: (
+                -int(augments[sup_aug_list[s_idx]].get('ml') or 0) if prevent_ml_bump else 0,
+                len(sup_adj[s_idx]),
+                augments[sup_aug_list[s_idx]]['name'],
+                sup_aug_list[s_idx],
+            ),
+        )
+        sup_match = {}
+
+        def _kuhn_sup(s_idx, seen):
+            for j in sup_adj[s_idx]:
+                if j in seen:
+                    continue
+                seen.add(j)
+                if j not in sup_match or _kuhn_sup(sup_match[j], seen):
+                    sup_match[j] = s_idx
+                    return True
+            return False
+
+        for s_idx in sup_sorted:
+            _kuhn_sup(s_idx, set())
+
+        for j, s_idx in sorted(sup_match.items()):
+            a_idx = sup_aug_list[s_idx]
+            aug = augments[a_idx]
+            atypes = aug.get('types') or aug['type']
+            aname = aug['name']
+            slot, _item = sup_slot_list[j]
+            chosen_col = None
+            for col in sorted(
+                remaining_by_slot[slot],
+                key=lambda c: (0 if c == 'Colorless' else 1, c),
+            ):
+                if col in generic_set and augment_fits_slot(atypes, col, aname):
+                    chosen_col = col
+                    break
+            if chosen_col is not None:
+                remaining_by_slot[slot].remove(chosen_col)
+                assigned_by_slot[slot].append((a_idx, chosen_col))
+
+    free_slots = []
+    for slot, item in equipped_list:
+        item_ml = int(item.get('ml') or 0)
+        for col in remaining_by_slot[slot]:
+            free_slots.append((slot, col, item_ml))
+
+    if pool_aug_indices and free_slots:
+        free_compat_count = []
+        adj = {}
+        for p_idx, a in enumerate(pool_aug_indices):
+            aug = augments[a]
+            atypes = aug.get('types') or aug['type']
+            aname = aug['name']
+            aug_ml = int(aug.get('ml') or 0)
+            adj[p_idx] = [
+                j for j, (_sl, col, item_ml) in enumerate(free_slots)
+                if augment_fits_slot(atypes, col, aname)
+                and (not prevent_ml_bump or aug_ml <= item_ml)
+            ]
+        for j in range(len(free_slots)):
+            compat = sum(1 for p_idx in range(len(pool_aug_indices)) if j in adj[p_idx])
+            free_compat_count.append(compat)
+
+        # Prefer mono-colour / tightly constrained free slots first, deterministically.
+        for p_idx in adj:
+            adj[p_idx].sort(key=lambda j: (
+                free_slots[j][2] if prevent_ml_bump else 0,
+                free_compat_count[j],
+                free_slots[j][0],
+                free_slots[j][1],
+                j,
+            ))
+
+        pool_sorted = sorted(
+            range(len(pool_aug_indices)),
+            key=lambda p_idx: (
+                -int(augments[pool_aug_indices[p_idx]].get('ml') or 0) if prevent_ml_bump else 0,
+                len(adj[p_idx]),
+                augments[pool_aug_indices[p_idx]]['name'],
+                pool_aug_indices[p_idx],
+                p_idx,
+            ),
+        )
+        match_slot = {}
+
+        def _kuhn(p_idx, seen):
+            for j in adj[p_idx]:
+                if j in seen:
+                    continue
+                seen.add(j)
+                if j not in match_slot or _kuhn(match_slot[j], seen):
+                    match_slot[j] = p_idx
+                    return True
+            return False
+
+        for p_idx in pool_sorted:
+            _kuhn(p_idx, set())
+
+        for j in sorted(match_slot.keys()):
+            p_idx = match_slot[j]
+            a_idx = pool_aug_indices[p_idx]
+            slot, col, _ml = free_slots[j]
+            assigned_by_slot[slot].append((a_idx, col))
+
+    for slot in assigned_by_slot:
+        assigned_by_slot[slot].sort(key=lambda t: (t[1], augments[t[0]]['name'], t[0]))
+    return assigned_by_slot
+
+
+def _reset_model_for_resolve(model, remove_cuts=False):
+    """Clear per-solve lock constraints (and optional temporary cuts) + variable values."""
+    to_del = [
+        cname for cname in list(model.prob.constraints)
+        if cname.startswith("tier_lock_")
+        or cname.startswith("stage_lock_")
+        or cname == "paradigm_excl"
+        or (remove_cuts and cname.startswith("topk_div_"))
+    ]
+    for cname in to_del:
+        del model.prob.constraints[cname]
+    for v in model.prob.variables():
+        v.varValue = None
+
+
+def _extract_solution_payload(model, items, sets, augments, filigrees, entries,
+                              required_slots, tier_report, out_file=None,
+                              catalog_conn=None, log_details=True):
+    """Extract equipped gear, assign pooled augments cleanly, evaluate display totals."""
+    tier_scores = {str(t): round(_goal_value(model.goals[t]), 6) for t in sorted(model.goals)}
+    if log_details and out_file:
+        out_file.write(f"Status: {pulp.LpStatus[model.prob.status]}\n")
+
+    x, y, fw, fm = model.x, model.y, model.fw, model.fm
+    equipped = {}
+    equipped_idx = {}
+    ring_items = []
+    for (i, s), var in x.items():
+        if _val(var) > 0.5:
+            if s == 'Ring':
+                ring_items.append((i, items[i]))
+            else:
+                equipped[s] = items[i]
+                equipped_idx[s] = i
+
+    if ring_items:
+        ring_items.sort(key=lambda pair: (pair[1]['name'], pair[0]))
+        free_ring_slots = [
+            rs for rs in ('Ring_1', 'Ring_2')
+            if rs in required_slots and rs not in equipped
+        ]
+        for rs, (ri, rit) in zip(free_ring_slots, ring_items):
+            equipped[rs] = rit
+            equipped_idx[rs] = ri
+
+    equipped_list = [(slot, equipped[slot]) for slot in required_slots if slot in equipped]
+    slot_for_item_idx = {equipped_idx[slot]: slot for slot, _it in equipped_list}
+    inline_by_slot = collections.defaultdict(list)
+    granted_by_item = collections.defaultdict(list)
+    for (ii, pos, _o_idx), meta in sorted(
+        (getattr(model, "inline_choices", None) or {}).items(),
+        key=lambda kv: (kv[0][0], kv[0][1], kv[0][2]),
+    ):
+        if _val(meta['var']) <= 0.5 or ii not in slot_for_item_idx:
+            continue
+        slot = slot_for_item_idx[ii]
+        opt = meta['opt']
+        inline_by_slot[slot].append({
+            'name': opt['name'],
+            'type': meta['slot_type'],
+            'types': [meta['slot_type']],
+            'buffs': opt.get('buffs') or [],
+            'sets': opt.get('sets') or [],
+            'grant_augments': opt.get('grant_augments') or [],
+            'suppress_set_bonus': False,
+            'is_inline': True,
+            'ml': opt.get('ml') or 0,
+        })
+        for g_col in opt.get('grant_augments') or ():
+            granted_by_item[ii].append(g_col)
+
+    assigned_augs = _assign_pooled_augments(
+        equipped_list, equipped_idx, augments, y,
+        q_aug=getattr(model, "q_aug", None),
+        sup_vars=getattr(model, "sup_vars", None),
+        prevent_ml_bump=getattr(model, "prevent_augment_ml_bump", False),
+        granted_by_item=granted_by_item,
+    )
+
+    if log_details and out_file:
+        out_file.write("\n=== EQUIPPED ITEMS ===\n")
+        for slot in required_slots:
+            if slot in equipped:
+                item = equipped[slot]
+                if item['minor']:
+                    out_file.write(f"{slot}: {item['name']} (Minor Artifact) (ML: {item['file']})\n")
+                else:
+                    out_file.write(f"{slot}: {item['name']} (ML: {item['file']})\n")
+                for a, c in assigned_augs.get(slot, ()):
+                    out_file.write(f"  + Augment [{c}]: {augments[a]['name']}\n")
+                for ia in inline_by_slot.get(slot, ()):
+                    out_file.write(f"  + Craftable [{ia['type']}]: {ia['name']}\n")
+
+    w_fil, m_fil = [], []
+    if filigrees:
+        w_fil = [f for idx, f in enumerate(filigrees) if _val(fw[idx]) > 0.5]
+        m_fil = [f for idx, f in enumerate(filigrees) if _val(fm[idx]) > 0.5]
+        if log_details and out_file:
+            if w_fil:
+                out_file.write("\n=== WEAPON FILIGREES ===\n")
+                for f in w_fil:
+                    out_file.write(f"  + {f['name']}\n")
+            if m_fil:
+                out_file.write("\n=== MINOR ARTIFACT FILIGREES ===\n")
+                for f in m_fil:
+                    out_file.write(f"  + {f['name']}\n")
+
+    if catalog_conn is not None and equipped_list:
+        import catalog_source
+        priority_names = [e.stat for e in entries]
+        eq_resolved, _missing = catalog_source.resolve_equipped_items(
+            catalog_conn, [it['name'] for _s, it in equipped_list], priority_names)
+        enriched = []
+        for slot, it in equipped_list:
+            matched = eq_resolved.get(it['name'])
+            if matched and matched.get('buff_raw') and len(matched['buffs']) == len(it['buffs']):
+                enriched.append((slot, {**it, 'buff_raw': matched['buff_raw']}))
+            else:
+                enriched.append((slot, it))
+        equipped_list = enriched
+
+    augments_by_slot = {}
+    for slot, _item in equipped_list:
+        slot_augs = [{**augments[a], 'type': c} for a, c in assigned_augs.get(slot, ())]
+        slot_augs.extend(inline_by_slot.get(slot, ()))
+        if slot_augs:
+            augments_by_slot[slot] = slot_augs
+
+    baseline_bonuses = getattr(model, "baseline_bonuses", None) or None
+    eval_result = evaluate_gearset(
+        equipped_list, augments_by_slot, w_fil, m_fil, sets, entries,
+        baseline_bonuses=baseline_bonuses,
+    )
+
+    if log_details and out_file:
+        out_file.write("\n=== ACTIVE SET BONUSES ===\n")
+        for label in eval_result["activeSets"]:
+            out_file.write(f"{label}\n")
+            if label.endswith("-piece)") and " (" in label:
+                k = label[:label.rfind(" (")]
+                try:
+                    m = int(label[label.rfind(" (") + 2:label.rfind("-piece)")])
+                except ValueError:
+                    continue
+                for stat, bonus, val in sets.get(k, {}).get(m, ()):
+                    out_file.write(f"  + {val} {bonus} bonus to {stat}\n")
+        out_file.write("\n=== REALIZED STATS ===\n")
+        for p_base, total in eval_result["realizedStats"].items():
+            details = eval_result["allEffects"].get(p_base, [])
+            out_file.write(f"{p_base}: {total} ({', '.join(details)})\n")
+
+    eval_result["unmetTier4"] = sorted([stat for stat, var in model.present.items() if _val(var) < 0.5])
+    if getattr(model, "has_floors", False):
+        unmet_floors = []
+        seen_floor_stats = set()
+        for e in entries:
+            if e.min_floor is None or float(e.min_floor) <= 0 or e.stat in seen_floor_stats:
+                continue
+            seen_floor_stats.add(e.stat)
+            target = float(e.min_floor)
+            achieved = float(eval_result.get("realizedStats", {}).get(e.stat, 0.0))
+            if achieved + 1e-4 < target:
+                unmet_floors.append({
+                    "stat": e.stat,
+                    "tier": e.tier,
+                    "floor": target,
+                    "achieved": round(achieved, 4),
+                    "shortfall": round(target - achieved, 4),
+                })
+        if unmet_floors:
+            eval_result["unmetFloors"] = unmet_floors
+            summary_str = ", ".join(f"{u['stat']}: {u['achieved']:g}/{u['floor']:g}" for u in unmet_floors)
+            eval_result["warnings"].append(
+                f"{len(unmet_floors)} stat floor(s) could not be fully satisfied ({summary_str})."
+            )
+    eval_result["tierReport"] = tier_report
+    eval_result["tierScores"] = tier_scores
+    eval_result["unmatchedPriorities"] = list(model.unmatched)
+
+    unlocked_indices = {
+        idx for idx in equipped_idx.values()
+        if idx not in model.pre_equipped_indices
+    }
+    slot_names = {slot: item['name'] for slot, item in equipped_list}
+    return eval_result, unlocked_indices, slot_names
+
+
+def _variant_diff_fields(ev, slot_names, rank1_eval, rank1_slots, priority_stats, required_slots):
+    stat_deltas = {
+        s: round(ev.get("realizedStats", {}).get(s, 0.0) - rank1_eval.get("realizedStats", {}).get(s, 0.0), 6)
+        for s in priority_stats
+    }
+    changed_slots = [
+        s for s in required_slots
+        if slot_names.get(s) != rank1_slots.get(s)
+    ]
+    return stat_deltas, changed_slots
+
+
+def _derive_required_slots(items):
     available_slots = set()
     for item in items:
         for slot in item['slots']:
@@ -2494,9 +3865,46 @@ def run_optimization(items, sets, augments, filigrees, entries, out_file, cap, a
                 available_slots.add('Ring_2')
             else:
                 available_slots.add(slot)
+    base_required = [
+        'Helmet', 'Necklace', 'Trinket', 'Cloak', 'Belt', 'Ring_1', 'Ring_2',
+        'Gloves', 'Boots', 'Bracers', 'Armor', 'Goggles', 'Weapon1', 'Weapon2',
+    ]
+    return [s for s in base_required if s in available_slots]
 
-    base_required = ['Helmet', 'Necklace', 'Trinket', 'Cloak', 'Belt', 'Ring_1', 'Ring_2', 'Gloves', 'Boots', 'Bracers', 'Armor', 'Goggles', 'Weapon1', 'Weapon2']
-    required_slots = [s for s in base_required if s in available_slots]
+
+def _extract_core_set_tiers(active_sets):
+    max_tier = {}
+    for label in active_sets or ():
+        if label.endswith("-piece)") and " (" in label:
+            k = label[:label.rfind(" (")]
+            try:
+                m = int(label[label.rfind(" (") + 2:label.rfind("-piece)")])
+            except ValueError:
+                continue
+            if m > max_tier.get(k, 0):
+                max_tier[k] = m
+    return sorted(max_tier.items())
+
+
+def run_optimization(items, sets, augments, filigrees, entries, out_file, cap, art_slots,
+                     raid_item_limit=None, pre_equipped=None, pre_filled_augments=None,
+                     pre_filled_filigrees=None, mode="optimize", max_search_time=DEFAULT_SEARCH_TIME,
+                     weapon1_eligible_types=None, weapon2_eligible_types=None, require_weapon2=False,
+                     maximize_colorless_first=False, gear_preference="balanced",
+                     catalog_conn=None,
+                     top_k=1, diversity_min_diff=TOP_K_DEFAULT_DIFF, compare_paradigms=False,
+                     owned_names=None, owned_preference_mode="all",
+                     unowned_item_penalty=0.0, raid_item_penalty=0.0,
+                     enable_set_augments=False, enable_inline_augments=False,
+                     max_asf=None, prevent_augment_ml_bump=False,
+                     baseline_bonuses=None,
+                     carry_forward_items=None,
+                     prefer_carry_forward=False):
+    required_slots = _derive_required_slots(items)
+
+    top_k_n = int(_clamp(int(top_k or 1), 1, TOP_K_MAX))
+    div_diff = int(_clamp(int(diversity_min_diff or TOP_K_DEFAULT_DIFF), 1, 6))
+    do_compare = bool(compare_paradigms)
 
     model = create_model(items, sets, augments, filigrees, entries, art_slots, required_slots,
                          raid_item_limit, pre_equipped, pre_filled_augments,
@@ -2505,7 +3913,20 @@ def run_optimization(items, sets, augments, filigrees, entries, out_file, cap, a
                          weapon2_eligible_types=weapon2_eligible_types,
                          require_weapon2=require_weapon2,
                          maximize_colorless_first=maximize_colorless_first,
-                         gear_preference=gear_preference)
+                         gear_preference=gear_preference,
+                         min_keep_k=top_k_n,
+                         preserve_paradigms=do_compare,
+                         baseline_bonuses=baseline_bonuses,
+                         enable_set_augments=enable_set_augments,
+                         enable_inline_augments=enable_inline_augments,
+                         max_asf=max_asf,
+                         prevent_augment_ml_bump=prevent_augment_ml_bump,
+                         owned_names=owned_names,
+                         owned_preference_mode=owned_preference_mode,
+                         unowned_item_penalty=unowned_item_penalty,
+                         raid_item_penalty=raid_item_penalty,
+                         carry_forward_items=carry_forward_items,
+                         prefer_carry_forward=prefer_carry_forward)
 
     out_file.write(f"\n======================================\n")
     out_file.write(f"       RUNNING FOR MAX LEVEL {cap}\n")
@@ -2527,176 +3948,590 @@ def run_optimization(items, sets, augments, filigrees, entries, out_file, cap, a
         out_file.write("Status: Infeasible\n")
         out_file.write("Could not find a feasible set of gear for this cap/priorities.\n")
         return {"success": False, "errorMessage": result["reason"]}
-    tier_report = result
-    # Recomputed from the FINAL (reconciled) solution rather than echoed
-    # from the stage records, so `tierScores` describes the gearset that is
-    # actually returned. Every locked tier is guaranteed >= its recorded
-    # V_t - tol because the lock constraint is still in the model.
-    tier_scores = {str(t): round(_goal_value(model.goals[t]), 6) for t in sorted(model.goals)}
 
-    out_file.write(f"Status: {pulp.LpStatus[model.prob.status]}\n")
+    rank1_eval, prev_unlocked, rank1_slots = _extract_solution_payload(
+        model, items, sets, augments, filigrees, entries, required_slots,
+        result, out_file=out_file, catalog_conn=catalog_conn, log_details=True,
+    )
+    priority_stats = [e.stat for e in entries]
 
-    x, y, fw, fm, w_vars, z = model.x, model.y, model.fw, model.fm, model.w_vars, model.z
-    sources_tracking = model.sources_tracking
+    # Top-K diverse gearsets reusing the exact same Model.
+    if top_k_n > 1:
+        alt_gearsets = []
+        for r in range(1, top_k_n):
+            if not prev_unlocked:
+                break
+            _reset_model_for_resolve(model, remove_cuts=False)
+            d = min(div_diff, len(prev_unlocked))
+            cut_name = f"topk_div_{r}"
+            expr_er = pulp.lpSum([model.item_equipped_expr[i] for i in sorted(prev_unlocked)])
+            model.prob += (expr_er <= len(prev_unlocked) - d), cut_name
+            out_file.write(f"\n--- SOLVING DIVERSE VARIANT RANK {r + 1} (min_diff={d}) ---\n")
+            var_res = solve_tiered(model, max_search_time, out_file)
+            if var_res.get("failed") and d > 1:
+                del model.prob.constraints[cut_name]
+                _reset_model_for_resolve(model, remove_cuts=False)
+                model.prob += (expr_er <= len(prev_unlocked) - 1), cut_name
+                var_res = solve_tiered(model, max_search_time, out_file)
+            if var_res.get("failed"):
+                break
+            ev_r, unlocked_r, slots_r = _extract_solution_payload(
+                model, items, sets, augments, filigrees, entries, required_slots,
+                var_res, out_file=out_file, catalog_conn=catalog_conn, log_details=False,
+            )
+            stat_deltas, changed_slots = _variant_diff_fields(
+                ev_r, slots_r, rank1_eval, rank1_slots, priority_stats, required_slots
+            )
+            alt_gearsets.append({
+                "rank": r + 1,
+                **ev_r,
+                "statDeltas": stat_deltas,
+                "changedSlots": changed_slots,
+            })
+            prev_unlocked = unlocked_r
+        if alt_gearsets:
+            rank1_eval["alternativeGearsets"] = alt_gearsets
 
-    out_file.write("\n=== EQUIPPED ITEMS ===\n")
-    equipped = {}
-    equipped_simple = {}
-    equipped_idx = {}
-    for (i, s), var in x.items():
-        if _val(var) > 0.5:
-            equipped[s] = items[i]
-            equipped_simple[s] = items[i]['name']
-            equipped_idx[s] = i
+    # Paradigm Comparison: Balanced vs Set Bonuses (no unlocked Sun/Moon) vs Sun/Moon (no unlocked item sets).
+    if do_compare:
+        _reset_model_for_resolve(model, remove_cuts=True)
+        orig_pref_bonus = model.preference_bonus
+        paradigms = {}
 
-    for slot in required_slots:
-        if slot in equipped:
-            item = equipped[slot]
-            if item['minor']:
-                out_file.write(f"{slot}: {item['name']} (Minor Artifact) (ML: {item['file']})\n")
+        if gear_preference == "balanced":
+            bal_deltas, bal_changed = _variant_diff_fields(
+                rank1_eval, rank1_slots, rank1_eval, rank1_slots, priority_stats, required_slots
+            )
+            paradigms["balanced"] = {
+                "feasible": True,
+                "label": "Balanced",
+                **rank1_eval,
+                "statDeltas": bal_deltas,
+                "changedSlots": bal_changed,
+            }
+        else:
+            model.preference_bonus = _compute_preference_bonus(
+                items, model.item_equipped_expr, model.w_vars, "balanced"
+            )
+            bal_res = solve_tiered(model, max_search_time, out_file)
+            if bal_res.get("failed"):
+                paradigms["balanced"] = {
+                    "feasible": False,
+                    "label": "Balanced",
+                    "reason": bal_res.get("reason", "Infeasible"),
+                }
             else:
-                out_file.write(f"{slot}: {item['name']} (ML: {item['file']})\n")
-            for (a, i, c), y_var in y.items():
-                if i == equipped_idx[slot] and _val(y_var) > 0.5:
-                    out_file.write(f"  + Augment [{c}]: {augments[a]['name']}\n")
+                ev_b, _u_b, slots_b = _extract_solution_payload(
+                    model, items, sets, augments, filigrees, entries, required_slots,
+                    bal_res, out_file=out_file, catalog_conn=catalog_conn, log_details=False,
+                )
+                sd_b, cs_b = _variant_diff_fields(
+                    ev_b, slots_b, rank1_eval, rank1_slots, priority_stats, required_slots
+                )
+                paradigms["balanced"] = {
+                    "feasible": True,
+                    "label": "Balanced",
+                    **ev_b,
+                    "statDeltas": sd_b,
+                    "changedSlots": cs_b,
+                }
+            _reset_model_for_resolve(model, remove_cuts=True)
 
-    # NOTE: the eager per-run weapon alternatives search is gone (§7.1).
-    # Alternatives are now an on-demand, cold-callable call into
-    # find_slot_alternatives().
+        # Set Bonuses paradigm: exclude unlocked items with Sun or Moon augment slots.
+        model.preference_bonus = _compute_preference_bonus(
+            items, model.item_equipped_expr, model.w_vars, "set_bonuses"
+        )
+        sm_unlocked_vars = [
+            v
+            for i, eq_expr in model.item_equipped_expr.items()
+            if i not in model.pre_equipped_indices
+            and any(c in ('Sun', 'Moon') for c in (items[i].get('augments') or ()))
+            for v in eq_expr.keys()
+        ]
+        if sm_unlocked_vars:
+            model.prob += (pulp.LpAffineExpression([(v, 1) for v in sm_unlocked_vars]) == 0), "paradigm_excl"
+        out_file.write("\n--- COMPARING PARADIGM: SET BONUSES (no Sun/Moon items) ---\n")
+        sb_res = solve_tiered(model, max_search_time, out_file)
+        if sb_res.get("failed"):
+            paradigms["set_bonuses"] = {
+                "feasible": False,
+                "label": "Set Bonuses",
+                "reason": sb_res.get("reason", "Infeasible"),
+            }
+        else:
+            ev_sb, _u_sb, slots_sb = _extract_solution_payload(
+                model, items, sets, augments, filigrees, entries, required_slots,
+                sb_res, out_file=out_file, catalog_conn=catalog_conn, log_details=False,
+            )
+            sd_sb, cs_sb = _variant_diff_fields(
+                ev_sb, slots_sb, rank1_eval, rank1_slots, priority_stats, required_slots
+            )
+            paradigms["set_bonuses"] = {
+                "feasible": True,
+                "label": "Set Bonuses",
+                **ev_sb,
+                "statDeltas": sd_sb,
+                "changedSlots": cs_sb,
+            }
+        _reset_model_for_resolve(model, remove_cuts=True)
 
-    w_fil, m_fil = [], []
-    if filigrees:
-        w_fil = [f for idx, f in enumerate(filigrees) if _val(fw[idx]) > 0.5]
-        m_fil = [f for idx, f in enumerate(filigrees) if _val(fm[idx]) > 0.5]
+        # Sun/Moon Slots paradigm: exclude unlocked items carrying item set memberships (filigrees preserved).
+        model.preference_bonus = _compute_preference_bonus(
+            items, model.item_equipped_expr, model.w_vars, "sun_moon_slots"
+        )
+        set_item_unlocked_vars = [
+            v
+            for i, eq_expr in model.item_equipped_expr.items()
+            if i not in model.pre_equipped_indices
+            and bool(items[i].get('sets'))
+            for v in eq_expr.keys()
+        ]
+        if set_item_unlocked_vars:
+            model.prob += (pulp.LpAffineExpression([(v, 1) for v in set_item_unlocked_vars]) == 0), "paradigm_excl"
+        out_file.write("\n--- COMPARING PARADIGM: SUN/MOON SLOTS (no item sets) ---\n")
+        sm_res = solve_tiered(model, max_search_time, out_file)
+        if sm_res.get("failed"):
+            paradigms["sun_moon_slots"] = {
+                "feasible": False,
+                "label": "Sun/Moon Slots",
+                "reason": sm_res.get("reason", "Infeasible"),
+            }
+        else:
+            ev_sm, _u_sm, slots_sm = _extract_solution_payload(
+                model, items, sets, augments, filigrees, entries, required_slots,
+                sm_res, out_file=out_file, catalog_conn=catalog_conn, log_details=False,
+            )
+            sd_sm, cs_sm = _variant_diff_fields(
+                ev_sm, slots_sm, rank1_eval, rank1_slots, priority_stats, required_slots
+            )
+            paradigms["sun_moon_slots"] = {
+                "feasible": True,
+                "label": "Sun/Moon Slots",
+                **ev_sm,
+                "statDeltas": sd_sm,
+                "changedSlots": cs_sm,
+            }
+        _reset_model_for_resolve(model, remove_cuts=True)
+        model.preference_bonus = orig_pref_bonus
 
-        if w_fil:
-            out_file.write(f"\n=== WEAPON FILIGREES ===\n")
-            for f in w_fil:
-                out_file.write(f"  + {f['name']}\n")
+        rank1_eval["paradigmComparison"] = paradigms
 
-        if m_fil:
-            out_file.write(f"\n=== MINOR ARTIFACT FILIGREES ===\n")
-            for f in m_fil:
-                out_file.write(f"  + {f['name']}\n")
+    return rank1_eval
 
-    active_sets_out = []
-    out_file.write("\n=== ACTIVE SET BONUSES ===\n")
-    for (k, m), w_var in w_vars.items():
-        if _val(w_var) > 0.5:
-            out_file.write(f"{k} ({m}-piece)\n")
-            active_sets_out.append(f"{k} ({m}-piece)")
-            if k in sets and m in sets[k]:
-                for stat, bonus, val in sets[k][m]:
-                    out_file.write(f"  + {val} {bonus} bonus to {stat}\n")
 
-    # realizedStats is keyed on the BASE stat name (the raw "[N]" suffix is
-    # stripped upstream now — see §12 item 5).
-    realized_stats_out = {}
-    out_file.write("\n=== REALIZED STATS ===\n")
-    for entry in entries:
-        p_base = entry.stat
-        if p_base in realized_stats_out:
+def run_swap_set(items, sets, augments, filigrees, entries, out_file, cap, art_slots,
+                 base_equipped, pre_filled_augments=None, pre_filled_filigrees=None,
+                 swap_slots=None, max_swapped_slots=2, preserve_core_sets=True,
+                 raid_item_limit=None, max_search_time=DEFAULT_SEARCH_TIME,
+                 weapon1_eligible_types=None, weapon2_eligible_types=None,
+                 require_weapon2=False, maximize_colorless_first=False,
+                 gear_preference="balanced", catalog_conn=None,
+                 owned_names=None, owned_preference_mode="all",
+                 unowned_item_penalty=0.0, raid_item_penalty=0.0,
+                 enable_set_augments=False, enable_inline_augments=False,
+                 max_asf=None, prevent_augment_ml_bump=False,
+                 baseline_bonuses=None):
+    """Optimize at most `max_swapped_slots` slots starting from `base_equipped`."""
+    required_slots = _derive_required_slots(items)
+    base_eq = {
+        s: n for s, n in (base_equipped or {}).items()
+        if s in required_slots and (n or '').strip()
+    }
+    item_by_name = {it['name']: it for it in items}
+    aug_by_name = {a['name']: a for a in augments}
+    fil_by_name = {f['name']: f for f in filigrees}
+
+    base_equipped_list = [
+        (s, item_by_name[n]) for s, n in base_eq.items() if n in item_by_name
+    ]
+    base_augs_by_slot = {}
+    for slot, it in base_equipped_list:
+        aug_entry = (pre_filled_augments or {}).get(slot)
+        if not aug_entry:
             continue
-        total = 0.0
-        details = []
-        for (st, b_type), z_var in z.items():
-            if st.lower() == p_base.lower() and _val(z_var) > 0:
-                total += _val(z_var)
-                details.append(f"{_val(z_var)} {b_type}")
-        if total > 0:
-            out_file.write(f"{p_base}: {total} ({', '.join(details)})\n")
-            realized_stats_out[p_base] = total
+        pairs = []
+        if isinstance(aug_entry, dict):
+            for k, v in aug_entry.items():
+                if isinstance(v, list):
+                    pairs.extend((k, name) for name in v)
+                else:
+                    pairs.append((k, v))
+        elif isinstance(aug_entry, list):
+            pairs = [(None, name) for name in aug_entry]
+        chosen = []
+        for col, aname in pairs:
+            if not (aname or '').strip():
+                continue
+            matched = aug_by_name.get(aname)
+            if matched is not None:
+                chosen.append({**matched, 'type': col or matched.get('type', '')})
+                continue
+            if enable_inline_augments and it.get('inline_slots'):
+                an_l = aname.strip().lower()
+                for sl in it['inline_slots']:
+                    opt = next((o for o in sl.get('options') or () if o['name'].strip().lower() == an_l), None)
+                    if opt is not None:
+                        chosen.append({
+                            'name': opt['name'],
+                            'type': col or sl['type'],
+                            'types': [col or sl['type']],
+                            'buffs': opt.get('buffs') or [],
+                            'sets': opt.get('sets') or [],
+                            'suppress_set_bonus': False,
+                            'is_inline': True,
+                            'ml': opt.get('ml') or 0,
+                        })
+                        break
+        if chosen:
+            base_augs_by_slot[slot] = chosen
 
-    filigrees_out = {"weapon": [f['name'] for f in w_fil], "artifact": [f['name'] for f in m_fil]}
+    base_w_fil = [
+        fil_by_name[fn] for fn in (pre_filled_filigrees or {}).get('weapon', ())
+        if fn and fn in fil_by_name
+    ]
+    base_m_fil = [
+        fil_by_name[fn] for fn in (pre_filled_filigrees or {}).get('artifact', ())
+        if fn and fn in fil_by_name
+    ]
+    base_eval = evaluate_gearset(
+        base_equipped_list, base_augs_by_slot, base_w_fil, base_m_fil,
+        sets, entries, baseline_bonuses=baseline_bonuses or None,
+    )
+    core_set_tiers = _extract_core_set_tiers(base_eval.get("activeSets")) if preserve_core_sets else []
 
-    # Per-slot rich detail (item 1 / Phase 9.2, docs/PHASE9_PLAN.md): the single
-    # authoritative structure the frontend calculator/Summary should read from —
-    # what item is in a slot, what augments/filigrees/set bonuses it contributes.
-    def _buff_dicts(buffs):
-        return [{"stat": st, "bonus": bt, "value": v} for st, bt, v in buffs]
+    swap_config = {
+        "base_equipped": base_eq,
+        "allowed_swap_slots": list(swap_slots) if swap_slots else list(required_slots),
+        "max_swapped_slots": int(max_swapped_slots or 2),
+        "preserve_core_sets": bool(preserve_core_sets),
+        "core_set_tiers": core_set_tiers,
+        "base_filigrees": pre_filled_filigrees or {},
+    }
 
-    slots_out = {}
-    for slot, item in equipped.items():
-        i = equipped_idx[slot]
-        slot_augments = []
-        for (a, ii, c), y_var in y.items():
-            if ii == i and _val(y_var) > 0.5:
-                aug = augments[a]
-                slot_augments.append({"color": c, "name": aug['name'], "buffs": _buff_dicts(aug['buffs'])})
+    model = create_model(
+        items, sets, augments, filigrees, entries, art_slots, required_slots,
+        raid_item_limit, base_eq, pre_filled_augments, pre_filled_filigrees,
+        weapon1_eligible_types=weapon1_eligible_types,
+        weapon2_eligible_types=weapon2_eligible_types,
+        require_weapon2=require_weapon2,
+        maximize_colorless_first=maximize_colorless_first,
+        gear_preference=gear_preference,
+        baseline_bonuses=baseline_bonuses,
+        enable_set_augments=enable_set_augments,
+        enable_inline_augments=enable_inline_augments,
+        max_asf=max_asf,
+        prevent_augment_ml_bump=prevent_augment_ml_bump,
+        owned_names=owned_names,
+        owned_preference_mode=owned_preference_mode,
+        unowned_item_penalty=unowned_item_penalty,
+        raid_item_penalty=raid_item_penalty,
+        swap_config=swap_config,
+    )
 
-        slot_set_bonuses = []
-        for (k, m), w_var in w_vars.items():
-            if _val(w_var) > 0.5 and k in item.get('sets', []):
-                slot_set_bonuses.append({
-                    "set": k,
-                    "pieces": m,
-                    "buffs": _buff_dicts(sets.get(k, {}).get(m, [])),
-                })
-
-        # Filigrees aren't per-literal-slot (they belong to the "Sentient Weapon"
-        # as a whole or the Minor Artifact item, see docs/USAGE.md) — attach the
-        # relevant bucket to whichever slot(s) actually carry that concept.
-        slot_filigrees = []
-        if slot in ('Weapon1', 'Weapon2'):
-            slot_filigrees = [{"name": f['name'], "buffs": _buff_dicts(f['buffs'])} for f in w_fil]
-        elif item.get('minor'):
-            slot_filigrees = [{"name": f['name'], "buffs": _buff_dicts(f['buffs'])} for f in m_fil]
-
-        slots_out[slot] = {
-            "location": slot,
-            "item": {
-                "name": item['name'],
-                "file": item.get('file'),
-                "ml": item.get('ml', 0),
-                "is_raid": item.get('is_raid', False),
-                "pack": item.get('pack'),
-                "minor": item.get('minor', False),
-            },
-            "augments": slot_augments,
-            "filigrees": slot_filigrees,
-            "set_bonus_contributions": slot_set_bonuses,
+    out_file.write(f"\n======================================\n")
+    out_file.write(f"       RUNNING SWAP-SET OPTIMIZATION\n")
+    out_file.write(f"======================================\n\n")
+    if entries and not model.weights:
+        return {
+            "success": False,
+            "errorMessage": "None of the listed stat priorities matched any item, augment, "
+                            "filigree, or set bonus in the data files.",
         }
 
-    all_effects_out = {}
-    all_effects_detail = []
-    for (st, b_type), z_var in z.items():
-        if _val(z_var) > 0:
-            if st not in all_effects_out:
-                all_effects_out[st] = []
+    result = solve_tiered(model, max_search_time, out_file)
+    if result.get("failed"):
+        return {"success": False, "errorMessage": result["reason"]}
 
-            contributing = []
-            for tracked_var, val, sname, origin in sources_tracking[(st, b_type)]:
-                if _val(tracked_var) > 0.5:
-                    contributing.append(f"{val} {b_type} ({sname})")
-                    all_effects_detail.append({
-                        "stat": st, "value": val, "bonusType": b_type,
-                        "sourceName": sname, "sourceKind": origin,
-                    })
-
-            if contributing:
-                all_effects_out[st].extend(contributing)
-            else:
-                all_effects_out[st].append(f"{_val(z_var)} {b_type}")
-                all_effects_detail.append({
-                    "stat": st, "value": _val(z_var), "bonusType": b_type,
-                    "sourceName": b_type, "sourceKind": "",
-                })
-
-    unmet_tier4 = sorted([stat for stat, var in model.present.items() if _val(var) < 0.5])
-
-    rich_output = {
-        "gearSet": equipped_simple,
-        "realizedStats": realized_stats_out,
-        "activeSets": active_sets_out,
-        "filigrees": filigrees_out,
-        "allEffects": all_effects_out,
-        "allEffectsDetail": all_effects_detail,
-        "slots": slots_out,
-        # §9 additions
-        "tierReport": tier_report,
-        "tierScores": tier_scores,
-        "priorityTiers": {e.stat: e.tier for e in entries},
-        "unmetTier4": unmet_tier4,
-        "unmatchedPriorities": list(model.unmatched),
+    rank1_eval, _unlocked, sol_slots = _extract_solution_payload(
+        model, items, sets, augments, filigrees, entries, required_slots,
+        result, out_file=out_file, catalog_conn=catalog_conn, log_details=True,
+    )
+    changed_slots = [
+        s for s in required_slots
+        if (base_eq.get(s) or "") != (sol_slots.get(s) or "")
+    ]
+    rank1_eval["swapSummary"] = {
+        "changedSlots": changed_slots,
+        "swappedCount": len(changed_slots),
+        "statDeltas": {
+            e.stat: round(
+                float(rank1_eval.get("realizedStats", {}).get(e.stat, 0.0))
+                - float(base_eval.get("realizedStats", {}).get(e.stat, 0.0)),
+                4,
+            )
+            for e in entries
+        },
+        "preservedSets": [f"{k} ({m}-piece)" for k, m in core_set_tiers],
+        "keptBaseSlots": [
+            s for s in required_slots
+            if base_eq.get(s) and sol_slots.get(s) == base_eq.get(s)
+        ],
     }
-    return rich_output
+    return rank1_eval
+
+
+DEFAULT_LADDER_BREAKPOINTS = (5, 10, 15, 20, 29, 34)
+
+
+def _normalize_ladder_breakpoints(raw_breakpoints):
+    cleaned = []
+    seen = set()
+    for val in raw_breakpoints or ():
+        if isinstance(val, bool):
+            continue
+        try:
+            lvl = int(val)
+        except (TypeError, ValueError):
+            continue
+        lvl = max(1, min(34, lvl))
+        if lvl not in seen:
+            seen.add(lvl)
+            cleaned.append(lvl)
+    if not cleaned:
+        return list(DEFAULT_LADDER_BREAKPOINTS)
+    cleaned.sort()
+    return cleaned[:6]
+
+
+def run_leveling_ladder(
+    catalog_conn, entries, priority_names, base_sets, breakpoints, out_file,
+    *,
+    armor_input='', armor_restrictions=None, max_asf=None, min_max_dex=None,
+    require_centered=False, w1_list=None, w2_list=None, require_weapon2=False,
+    weapon1_eligible_types=None, weapon2_eligible_types=None,
+    allow_gomf=True, art_slot_input='', art_slots=4,
+    excluded_packs=None, excluded_items=None,
+    owned_item_names=None, owned_preference_mode='all',
+    unowned_item_penalty=0.0, raid_item_penalty=0.0, raid_item_limit=None,
+    pre_equipped=None, pre_filled_augments=None, pre_filled_filigrees=None,
+    max_search_time=DEFAULT_SEARCH_TIME, maximize_colorless_first=False,
+    gear_preference='balanced', enable_set_augments=False,
+    enable_inline_augments=False, prevent_augment_ml_bump=False,
+    baseline_bonuses=None, prefer_carry_forward=True,
+):
+    """Solve a sequence of ascending ML breakpoints with optional carry-forward synergy."""
+    import catalog_source
+
+    bps = _normalize_ladder_breakpoints(breakpoints)
+    pool_owned_names = owned_item_names if owned_preference_mode == 'only' else None
+
+    total_budget = float(max_search_time or DEFAULT_SEARCH_TIME)
+    total_budget = _clamp(total_budget, MIN_TOTAL_BUDGET, MAX_TOTAL_BUDGET)
+    per_bp_budget = _clamp(total_budget / max(1, len(bps)), MIN_TOTAL_BUDGET, 180.0)
+
+    # Resolve catalog MLs of pre-equipped items once so endgame locks are not
+    # forced onto low-level breakpoints where they cannot legally be equipped.
+    pre_eq_mls = {}
+    pre_eq_raw = {s: n for s, n in (pre_equipped or {}).items() if s and (n or '').strip()}
+    if pre_eq_raw:
+        lower_names = sorted({n.strip().lower() for n in pre_eq_raw.values()})
+        for i in range(0, len(lower_names), 400):
+            chunk = lower_names[i:i + 400]
+            ph = ",".join("?" * len(chunk))
+            for nm_l, ml in catalog_conn.execute(
+                f"SELECT lower(name), min_level FROM item WHERE lower(name) IN ({ph})",
+                chunk,
+            ):
+                pre_eq_mls[nm_l] = int(ml or 0)
+
+    pre_filled_augs_raw = pre_filled_augments or {}
+    pre_filled_fils_raw = pre_filled_filigrees or {}
+
+    prev_slot_items = {}
+    milestones = []
+    seen_farming = {}
+    total_carried_transitions = 0
+
+    for idx, bp in enumerate(bps):
+        print(f"\n--- Leveling Ladder: Solving ML {bp} ({idx + 1}/{len(bps)}) ---")
+        if out_file:
+            out_file.write(f"\n=== LEVELING LADDER MILESTONE: ML {bp} ===\n")
+
+        min_ml = max(0, bp - 10)
+        bp_pre_eq = {
+            s: n for s, n in pre_eq_raw.items()
+            if pre_eq_mls.get(n.strip().lower(), 0) <= bp
+        }
+        bp_pre_augs = {s: v for s, v in pre_filled_augs_raw.items() if s in bp_pre_eq}
+        bp_pre_fils = pre_filled_fils_raw if bp >= 20 else {}
+        bp_pre_names = list(bp_pre_eq.values())
+        bp_art_slot = art_slot_input.replace('(dino)', '').strip() if bp < 31 else art_slot_input
+        cf_names = set(prev_slot_items.values()) if (prefer_carry_forward and prev_slot_items) else None
+
+        items = catalog_source.parse_items(
+            catalog_conn, bp, priority_names, armor_input, w1_list, w2_list,
+            allow_gomf, bp_art_slot, excluded_packs, bp_pre_names,
+            min_ml=min_ml, owned_names=pool_owned_names,
+            excluded_items=excluded_items,
+            allowed_armor_types=armor_restrictions,
+            max_asf=max_asf,
+            min_max_dex=min_max_dex,
+            require_centered=require_centered,
+            include_inline_augments=enable_inline_augments,
+            extra_min_ml_exempt_names=cf_names,
+        )
+        if bp_pre_eq:
+            for pe_slot, pe_name in bp_pre_eq.items():
+                if pe_slot in ('Weapon1', 'Weapon2') and pe_name:
+                    for it in items:
+                        if it['name'] == pe_name and pe_slot not in it['slots']:
+                            it['slots'].append(pe_slot)
+
+        pf_aug_names = flatten_pre_filled_augment_names(bp_pre_augs)
+        augments = catalog_source.parse_augments(
+            catalog_conn, bp, priority_names, pf_aug_names,
+            min_ml=min_ml, owned_names=pool_owned_names, max_level=bp,
+            include_set_augments=enable_set_augments,
+            include_ml=(enable_set_augments or prevent_augment_ml_bump),
+        )
+
+        sets_bp = {k: dict(v) for k, v in base_sets.items()}
+        filigrees = []
+        if bp >= 20:
+            filigrees, fil_sets = catalog_source.parse_filigrees(catalog_conn, priority_names)
+            for k, v in fil_sets.items():
+                if k not in sets_bp:
+                    sets_bp[k] = dict(v)
+                else:
+                    sets_bp[k].update(v)
+
+        res = run_optimization(
+            items, sets_bp, augments, filigrees, entries, out_file, bp, art_slots,
+            raid_item_limit, bp_pre_eq, bp_pre_augs, bp_pre_fils,
+            "optimize", per_bp_budget,
+            weapon1_eligible_types=weapon1_eligible_types,
+            weapon2_eligible_types=weapon2_eligible_types,
+            require_weapon2=require_weapon2,
+            maximize_colorless_first=maximize_colorless_first,
+            gear_preference=gear_preference,
+            catalog_conn=catalog_conn,
+            top_k=1, diversity_min_diff=TOP_K_DEFAULT_DIFF, compare_paradigms=False,
+            owned_names=owned_item_names,
+            owned_preference_mode=owned_preference_mode,
+            unowned_item_penalty=unowned_item_penalty,
+            raid_item_penalty=raid_item_penalty,
+            enable_set_augments=enable_set_augments,
+            enable_inline_augments=enable_inline_augments,
+            max_asf=max_asf,
+            prevent_augment_ml_bump=prevent_augment_ml_bump,
+            baseline_bonuses=baseline_bonuses,
+            carry_forward_items=cf_names,
+            prefer_carry_forward=prefer_carry_forward,
+        )
+
+        if not res or res.get('success') is False:
+            milestones.append({
+                "level": bp,
+                "success": False,
+                "errorMessage": (res or {}).get('errorMessage') or f"No feasible gearset found at ML {bp}.",
+                "carryForwardSlots": [],
+                "newSlots": [],
+                "carriedCount": 0,
+                "totalSlots": 0,
+            })
+            continue
+
+        cur_slot_items = {}
+        slots_detail = res.get("slots") or {}
+        for slot, detail in slots_detail.items():
+            item_info = (detail or {}).get("item") or {}
+            nm = item_info.get("name")
+            if nm:
+                cur_slot_items[slot] = nm
+        if not cur_slot_items:
+            for slot, nm in (res.get("gearSet") or {}).items():
+                if nm:
+                    cur_slot_items[slot] = nm
+
+        carry_forward_slots = sorted(
+            s for s, nm in cur_slot_items.items()
+            if prev_slot_items.get(s) == nm
+        )
+        new_slots = sorted(
+            s for s, nm in cur_slot_items.items()
+            if prev_slot_items.get(s) != nm
+        )
+        if idx > 0:
+            total_carried_transitions += len(carry_forward_slots)
+
+        for slot, nm in cur_slot_items.items():
+            detail = slots_detail.get(slot) or {}
+            item_info = detail.get("item") or {}
+            ml = int(item_info.get("ml") or 0)
+            pack = item_info.get("pack")
+            is_raid = bool(item_info.get("is_raid"))
+            existing = seen_farming.get(nm)
+            if existing is None:
+                seen_farming[nm] = {
+                    "name": nm,
+                    "slot": slot,
+                    "ml": ml,
+                    "pack": pack,
+                    "isRaid": is_raid,
+                    "firstLevel": bp,
+                    "lastLevel": bp,
+                    "levels": [bp],
+                }
+            else:
+                existing["firstLevel"] = min(existing["firstLevel"], bp)
+                existing["lastLevel"] = max(existing["lastLevel"], bp)
+                if bp not in existing["levels"]:
+                    existing["levels"].append(bp)
+
+        milestones.append({
+            "level": bp,
+            "success": True,
+            "result": res,
+            "carryForwardSlots": carry_forward_slots,
+            "newSlots": new_slots,
+            "carriedCount": len(carry_forward_slots),
+            "totalSlots": len(cur_slot_items),
+        })
+        prev_slot_items = cur_slot_items
+
+    stat_progression = []
+    for e in entries:
+        vals = {}
+        for m in milestones:
+            if m.get("success") and m.get("result"):
+                vals[str(m["level"])] = float(
+                    (m["result"].get("realizedStats") or {}).get(e.stat, 0.0) or 0.0
+                )
+        stat_progression.append({
+            "stat": e.stat,
+            "tier": int(e.tier),
+            "values": vals,
+        })
+
+    farming_items = sorted(
+        seen_farming.values(),
+        key=lambda it: (it["firstLevel"], it["ml"], it["name"]),
+    )
+    pack_buckets = {}
+    for fi in farming_items:
+        pk = fi.get("pack") or "Unattributed / Base Game"
+        entry_pk = pack_buckets.setdefault(pk, {"pack": pk, "itemCount": 0, "raidCount": 0})
+        entry_pk["itemCount"] += 1
+        if fi.get("isRaid"):
+            entry_pk["raidCount"] += 1
+    farming_packs = sorted(
+        pack_buckets.values(),
+        key=lambda p: (-p["itemCount"], p["pack"]),
+    )
+
+    any_ok = any(m.get("success") for m in milestones)
+    return {
+        "success": any_ok,
+        "errorMessage": "" if any_ok else "Solver could not find a feasible gearset at any requested level breakpoint.",
+        "breakpoints": bps,
+        "preferCarryForward": bool(prefer_carry_forward),
+        "milestones": milestones,
+        "statProgression": stat_progression,
+        "farmingSummary": {
+            "items": farming_items,
+            "packs": farming_packs,
+            "totalUniqueItems": len(farming_items),
+            "totalRaidItems": sum(1 for fi in farming_items if fi.get("isRaid")),
+            "totalCarriedTransitions": total_carried_transitions,
+        },
+    }

@@ -8,6 +8,7 @@ import (
 	_ "embed"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -16,12 +17,17 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"goGearset/internal/appdb"
 	"goGearset/internal/catalog"
+	"goGearset/internal/highs"
+	"goGearset/internal/milp"
 	"goGearset/internal/models"
-	"goGearset/internal/services"
+	"goGearset/internal/rules"
+
+	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
 // solverBinary and glpsolBinary are declared per-platform in
@@ -62,7 +68,7 @@ var packMappingsJSON []byte
 // anywhere in this codebase) — this MUST be kept in sync by hand with
 // wails.json's "version"/"productVersion" on every version bump. There is no
 // automated check for drift between the two.
-const AppVersion = "0.6.1"
+var AppVersion = "0.6.1"
 
 // GetAppVersion returns the running app's release version (see AppVersion).
 func (a *App) GetAppVersion() string {
@@ -70,10 +76,15 @@ func (a *App) GetAppVersion() string {
 }
 
 // GetDatasetVersion returns the DDOBuilder version the catalog was built from
-// (e.g. "2.0.0.83"), or "" if the catalog predates this field.
+// (e.g. "2.0.0.87"), or "" if unavailable.
 func (a *App) GetDatasetVersion() string {
-	<-a.cachesReady()
-	return a.datasetVersion
+	if !a.awaitCaches("GetDatasetVersion") {
+		return ""
+	}
+	if snap := a.catalog.Load(); snap != nil {
+		return snap.Meta.DDOBuilderVersion
+	}
+	return ""
 }
 
 // App struct
@@ -83,63 +94,85 @@ type App struct {
 	solverPath string
 	glpsolPath string
 	solverDir  string
-	// catalogDBPath is the seeded, resolved catalog.db location — set once by
-	// ensureCatalogSeeded() in startup(), read by loadCaches() and runSolver()
-	// so Go's own caches and the Python subprocess always agree on which
-	// catalog they're reading. Empty until startup() runs (see catalogPath()'s
-	// fallback for callers, like tests, that read caches without it).
+	// catalogDBPath is the resolved catalog.db location — guarded by stateMu.
 	catalogDBPath string
-	// appDB is the user's own database — builds, gearsets, and from Phase 6 run
-	// history. Opened once by ensureAppDB() in startup() and held for the
-	// process lifetime, unlike the catalog, which is opened per read: this one
-	// is written to, and one long-lived handle is what keeps WAL doing its job.
-	// nil when storage could not be opened, which is survivable — see
-	// ensureAppDB.
-	appDB     *sql.DB
-	appDBPath string
+	appDB         *sql.DB
+	appDBPath     string
 
-	itemsCache     []models.XMLItem
-	augmentsCache  []models.XMLAugment
-	filigreesCache []models.XMLFiligree
-	setBonusCache  []models.XMLSetBonus
+	stateMu       sync.RWMutex
+	catalogSwapMu sync.Mutex
+	catalog       atomic.Pointer[CatalogSnapshot]
 
-	// Name -> index into the corresponding cache, so the item-detail panel's
-	// exact-name lookups are O(1) instead of a linear scan over ~8,800 items.
-	// If two entries share a name the LAST one parsed wins; duplicate names are
-	// not expected in DDOBuilder's data and this is an accepted tiebreak, not an
-	// error (docs/ITEM_DETAIL_SPEC.md §4.2 / EC-11).
-	itemsByName     map[string]int
-	augmentsByName  map[string]int
-	filigreesByName map[string]int
-	setsByName      map[string]int
+	baseCtxMu sync.Mutex
+	appCtx    context.Context
+	appCancel context.CancelFunc
 
-	// cacheReadyCh is closed once loadCaches has finished publishing the
-	// caches above, and is how an RPC that NEEDS them waits instead of
-	// silently answering from empty ones.
-	//
-	// It exists because loadCaches runs in a goroutine from startup() while
-	// the UI is already interactive (app.go's startup), so for the first
-	// ~0.5s of a launch every cache here is empty. GetTroveOwnedItems used to
-	// read straight through that window and return Success=true with zero
-	// matched items — a loaded CSV that rendered as an empty screen with no
-	// error anywhere. `go test -race` also flagged the read of itemsByName
-	// against loadCaches' write of it; closing a channel after the writes and
-	// receiving from it before the reads is what establishes the ordering
-	// that makes those reads correct, not just non-empty.
-	//
-	// Created lazily (cachesReady) rather than in NewApp because tests build
-	// App with a bare &App{} literal.
+	solvesMu     sync.Mutex
+	nextSolveID  uint64
+	activeSolves map[uint64]context.CancelFunc
+	solvesWg     sync.WaitGroup
+
+	emitHook func(event string, data ...interface{})
+
 	cacheReadyMu sync.Mutex
 	cacheReadyCh chan struct{}
 
-	// logsMu guards logs, which addLog appends to from every RPC goroutine
-	// (Wails dispatches each bound call in its own goroutine) while
-	// GetSystemLogs is read once a second by the status console.
 	logsMu sync.Mutex
 
-	datasetVersion string
-
 	initOnce sync.Once
+}
+
+func (a *App) configuredCatalogPath() string {
+	a.stateMu.RLock()
+	defer a.stateMu.RUnlock()
+	return a.catalogDBPath
+}
+
+func (a *App) setCatalogDBPath(path string) {
+	a.stateMu.Lock()
+	a.catalogDBPath = path
+	a.stateMu.Unlock()
+}
+
+func (a *App) activeCatalogPath() string {
+	if p := a.configuredCatalogPath(); p != "" {
+		return p
+	}
+	if snap := a.catalog.Load(); snap != nil && snap.DBPath != "" {
+		return snap.DBPath
+	}
+	return catalogPath()
+}
+
+func (a *App) configuredSolverPath() string {
+	a.stateMu.RLock()
+	defer a.stateMu.RUnlock()
+	return a.solverPath
+}
+
+func (a *App) solverPathsSnapshot() (string, string, string) {
+	a.stateMu.RLock()
+	defer a.stateMu.RUnlock()
+	return a.solverPath, a.glpsolPath, a.solverDir
+}
+
+func (a *App) baseContext() context.Context {
+	a.baseCtxMu.Lock()
+	defer a.baseCtxMu.Unlock()
+	if a.appCtx == nil {
+		a.appCtx, a.appCancel = context.WithCancel(context.Background())
+	}
+	return a.appCtx
+}
+
+func (a *App) emitEvent(event string, data ...interface{}) {
+	if a.emitHook != nil {
+		a.emitHook(event, data...)
+		return
+	}
+	if a.ctx != nil && a.ctx.Value("events") != nil {
+		wailsRuntime.EventsEmit(a.ctx, event, data...)
+	}
 }
 
 // cachesReady returns the channel that closes when loadCaches has published
@@ -241,29 +274,31 @@ func NewApp() *App {
 // so we can call the runtime methods
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
+	a.baseContext()
+	a.logsMu.Lock()
 	a.logs = make([]string, 0)
+	a.logsMu.Unlock()
 
-	// app.db first, and NOT in the goroutine below: it is the user's own data,
-	// every RPC that persists anything needs the handle, and opening it is a
-	// local file operation measured in milliseconds — there is nothing to
-	// overlap. A failure is logged and survivable (see ensureAppDB); the app
-	// still solves, it just cannot save.
 	if err := a.ensureAppDB(); err != nil {
 		a.addLog("Warning: user data unavailable, nothing will be saved: " + err.Error())
 	}
 
-	// Seed catalog.db into the user data directory before loading caches from
-	// it — on a fresh install nothing is there yet, so this is what makes a
-	// freshly unzipped/installed app self-sufficient with no manual setup
-	// step and no network access (docs/0.5.0/00_ETL_START_HERE.md Phase 6).
-	// Runs in a background goroutine so startup() itself returns immediately.
+	// Runs in a background goroutine so startup() returns immediately; deferred
+	// markCachesReady guarantees cache-gated RPCs never deadlock if seeding fails.
 	go func() {
+		loaded := false
+		defer func() {
+			if !loaded {
+				a.markCachesReady()
+			}
+		}()
 		path, err := a.ensureCatalogSeeded()
 		if err != nil {
 			a.addLog("Warning: failed to seed catalog: " + err.Error())
 			return
 		}
-		a.catalogDBPath = path
+		a.setCatalogDBPath(path)
+		loaded = true
 		a.loadCaches("Cached")
 	}()
 
@@ -303,89 +338,53 @@ func catalogPath() string {
 // untouched on a genuine walk error, so one bad file can no longer empty the UI.
 //
 // verb distinguishes the startup log wording from the reload wording.
-func (a *App) loadCaches(verb string) {
-	// Deferred, so the early return below on an unopenable catalog releases
-	// waiters too: they then see empty caches and report that honestly,
-	// rather than blocking until their timeout.
-	defer a.markCachesReady()
-
-	logSkipped := func(kind string, skipped []string) {
-		if len(skipped) > 0 {
-			a.addLog(fmt.Sprintf("Skipped %d unparseable %s row(s); the rest loaded normally.", len(skipped), kind))
+func (a *App) resolveCatalogSource(path string) string {
+	if os.Getenv(catalogEnvVar) != "" {
+		return "bundled"
+	}
+	if dataDir, err := userDataDirVar(); err == nil {
+		if rec, err := readActiveCatalogRecord(dataDir); err == nil {
+			if rec.Source != "" && filepath.Base(path) == rec.ActiveFile {
+				return rec.Source
+			}
 		}
 	}
+	return "bundled"
+}
 
-	if err := services.InitEnrichment(packMappingsJSON); err != nil {
-		// Fatal for enrichment only: items still load, they just carry no pack
-		// attribution. Everything else in the app is unaffected.
-		a.addLog("Failed to load pack mappings, item pack attribution unavailable: " + err.Error())
+func (a *App) swapCatalogSnapshot(snap *CatalogSnapshot, emit bool) {
+	a.catalog.Store(snap)
+	a.markCachesReady()
+	if emit {
+		a.emitEvent("catalog:updated", a.GetCatalogStatus())
 	}
+}
 
-	// docs/0.5.0/00_ETL_START_HERE.md Phase 5 — every cache below reads
-	// catalog.db instead of walking DDOBuilderV2 XML. Raid detection is no
-	// longer computed here: catalog.LoadItems sets IsRaid straight from the
-	// catalog's own precomputed column (verified against Python's identical
-	// walk in Phase 4), so there is no quest list to parse and no
-	// upgrade-chain to walk on this path.
-	path := a.catalogDBPath
+// loadCaches builds an immutable CatalogSnapshot from the active catalog.db
+// and publishes it atomically.
+func (a *App) loadCaches(verb string) {
+	defer a.markCachesReady()
+
+	path := a.configuredCatalogPath()
 	if path == "" {
 		path = catalogPath()
 	}
-	db, err := catalog.Open(path)
+	source := a.resolveCatalogSource(path)
+
+	snap, logs, err := loadCatalogSnapshot(path, source)
+	for _, msg := range logs {
+		a.addLog(msg)
+	}
 	if err != nil {
 		a.addLog(fmt.Sprintf("Failed to open catalog at %s: %s", path, err.Error()))
 		return
 	}
-	defer db.Close()
 
-	if meta, err := catalog.ReadMeta(db); err == nil {
-		a.datasetVersion = meta.DDOBuilderVersion
-		a.addLog(fmt.Sprintf("Catalog v%d (schema %d, built %s)", meta.CatalogVersion, meta.SchemaVersion, meta.BuiltAt))
-	}
-
-	items, skippedItems, errItems := catalog.LoadItems(db)
-	logSkipped("item", skippedItems)
-	if errItems == nil {
-		services.EnrichItemsInPlace(items)
-		a.itemsCache = items
-		a.itemsByName = buildNameIndex(items, func(it models.XMLItem) string { return it.Name })
-		a.addLog(fmt.Sprintf("%s %d items for Gearset Editor", verb, len(items)))
-	} else {
-		a.addLog("Failed to cache items: " + errItems.Error())
-	}
-
-	augments, skippedAugs, errAugs := catalog.LoadAugments(db)
-	logSkipped("augment", skippedAugs)
-	if errAugs == nil {
-		a.augmentsCache = augments
-		a.augmentsByName = buildNameIndex(augments, func(g models.XMLAugment) string { return g.Name })
-		a.addLog(fmt.Sprintf("%s %d augments for Gearset Editor", verb, len(augments)))
-	} else {
-		a.addLog("Failed to cache augments: " + errAugs.Error())
-	}
-
-	filigrees, skippedFils, errFils := catalog.LoadFiligrees(db)
-	logSkipped("filigree", skippedFils)
-	if errFils == nil {
-		a.filigreesCache = filigrees
-		a.filigreesByName = buildNameIndex(filigrees, func(f models.XMLFiligree) string { return f.Name })
-		a.addLog(fmt.Sprintf("%s %d filigrees for Gearset Editor", verb, len(filigrees)))
-	} else {
-		a.addLog("Failed to cache filigrees: " + errFils.Error())
-	}
-
-	// Item/armor set bonuses and filigree set bonuses now come from one table
-	// (set_tier + origin_hint at ETL time), so one query replaces the two
-	// separate XML reads plus their append.
-	sets, skippedSets, errSets := catalog.LoadSetBonuses(db)
-	logSkipped("set bonus", skippedSets)
-	if errSets != nil {
-		a.addLog("Failed to cache set bonuses: " + errSets.Error())
-	} else {
-		a.setBonusCache = sets
-		a.setsByName = buildNameIndex(sets, func(s models.XMLSetBonus) string { return s.Type })
-		a.addLog(fmt.Sprintf("%s %d set bonuses", verb, len(sets)))
-	}
+	a.addLog(fmt.Sprintf("%s %d items for Gearset Editor", verb, len(snap.Items)))
+	a.addLog(fmt.Sprintf("%s %d augments for Gearset Editor", verb, len(snap.Augments)))
+	a.addLog(fmt.Sprintf("%s %d filigrees for Gearset Editor", verb, len(snap.Filigrees)))
+	a.addLog(fmt.Sprintf("%s %d set bonuses", verb, len(snap.SetBonuses)))
+	a.swapCatalogSnapshot(snap, false)
 }
 
 // solverCacheDirName is the per-app subdirectory under the OS cache directory
@@ -442,7 +441,14 @@ func bundleFingerprint() (string, error) {
 		if err != nil {
 			return err
 		}
-		if d.IsDir() || path == bundleRoot+"/"+catalogFileName {
+		if d.IsDir() {
+			return nil
+		}
+		rel, relErr := filepath.Rel(bundleRoot, path)
+		if relErr != nil {
+			return relErr
+		}
+		if isBundledCatalogAsset(rel) {
 			return nil
 		}
 		// The symlink manifest is hashed like any other file, so changing where
@@ -522,11 +528,10 @@ func (a *App) extractSolver() error {
 		if d.IsDir() {
 			return os.MkdirAll(filepath.Join(stagingDir, relative), 0755)
 		}
-		// catalog.db rides in the same bundle but has its own destination —
-		// ensureCatalogSeeded (catalog_seed.go) puts it in the persistent user
-		// data directory. A 58 MB copy in an evictable cache would be waste on
-		// top of waste.
-		if relative == catalogFileName {
+		// catalog.db.gz / catalog.meta.json ride in the same bundle but have their
+		// own destination — ensureCatalogSeeded (catalog_seed.go) puts the
+		// catalog in the persistent user data directory.
+		if isBundledCatalogAsset(relative) {
 			return nil
 		}
 		// Instructions for the extraction, not part of it.
@@ -616,15 +621,34 @@ func recreateSymlinks(root string) error {
 // files (manual cleanup, an aggressive disk utility) must fail here rather
 // than at solve time.
 func (a *App) useSolverDir(dir string) error {
+	solverPath := filepath.Join(dir, solverBinaryName)
+	glpsolPath := filepath.Join(dir, glpsolBinaryName)
+	hasSolver := false
+	if _, err := os.Stat(solverPath); err == nil {
+		hasSolver = true
+	}
+	hasHighs := false
+	for _, libName := range highs.DefaultLibraryNames() {
+		if _, err := os.Stat(filepath.Join(dir, libName)); err == nil {
+			hasHighs = true
+			break
+		}
+	}
+	if !hasSolver && !hasHighs {
+		return fmt.Errorf("bundle did not contain %s or libhighs", solverBinaryName)
+	}
+	if hasSolver {
+		if _, err := os.Stat(glpsolPath); err != nil {
+			return fmt.Errorf("bundle did not contain %s: %w", glpsolBinaryName, err)
+		}
+	}
+	a.stateMu.Lock()
 	a.solverDir = dir
-	a.solverPath = filepath.Join(dir, solverBinaryName)
-	a.glpsolPath = filepath.Join(dir, glpsolBinaryName)
-	if _, err := os.Stat(a.solverPath); err != nil {
-		return fmt.Errorf("bundle did not contain %s: %w", solverBinaryName, err)
+	if hasSolver {
+		a.solverPath = solverPath
+		a.glpsolPath = glpsolPath
 	}
-	if _, err := os.Stat(a.glpsolPath); err != nil {
-		return fmt.Errorf("bundle did not contain %s: %w", glpsolBinaryName, err)
-	}
+	a.stateMu.Unlock()
 	return nil
 }
 
@@ -666,12 +690,22 @@ func pruneStaleSolverCaches(parent, keep string) {
 //   - There is deliberately no `order` field. Python derives `order` from array
 //     position; sending one would be ignored.
 type StatPriorityEntry struct {
-	Stat string `json:"stat"`
-	Tier int    `json:"tier,omitempty"` // 1..5; omitted (0) only for legacy payloads
-	Cap  *int   `json:"cap,omitempty"`  // pointer so "no cap" and "cap 0" differ on the wire
+	Stat     string `json:"stat"`
+	Tier     int    `json:"tier,omitempty"`      // 1..5; omitted (0) only for legacy payloads
+	Cap      *int   `json:"cap,omitempty"`       // pointer so "no cap" and "cap 0" differ on the wire
+	MinFloor *int   `json:"min_floor,omitempty"` // soft Stage-0 floor target
 	// Value is LEGACY ONLY: solver.py migrates it to a tier. New code never
 	// writes it, but it must survive a round trip so old saved gearsets load.
 	Value int `json:"value,omitempty"`
+}
+
+// BaselineBonus represents an innate/past-life/reaper/enhancement-tree bonus
+// already present on the character before gear is selected.
+type BaselineBonus struct {
+	Stat      string  `json:"stat"`
+	BonusType string  `json:"bonus_type"`
+	Value     float64 `json:"value"`
+	Source    string  `json:"source,omitempty"`
 }
 
 type OptimizationPayload struct {
@@ -704,6 +738,7 @@ type OptimizationPayload struct {
 	ExcludeGemOfManyFacets       bool                `json:"exclude_gem_of_many_facets"`
 	RunearmUse                   bool                `json:"runearm_use"`
 	ExcludedPacks                []string            `json:"excluded_packs"`
+	ExcludedItems                []string            `json:"excluded_items,omitempty"`
 	// OwnedItemNames restricts item/augment selection to exact-name matches
 	// against this set (see docs/TROVE_INVENTORY_IMPORT_SPEC.md and
 	// LoadTroveInventory). Empty/absent means unrestricted — this is an
@@ -739,6 +774,99 @@ type OptimizationPayload struct {
 	// CalculateOnly (legacy) and then to "optimize" in solver.py's
 	// normalize_mode. An unrecognized value is a validation failure.
 	Mode string `json:"mode,omitempty"`
+	// P2 multi-variant and raid-selection fields. Excluded from RecalculationRequest.
+	TopK             int                          `json:"top_k,omitempty"`
+	DiversityMinDiff int                          `json:"diversity_min_diff,omitempty"`
+	CompareParadigms bool                         `json:"compare_paradigms,omitempty"`
+	RaidSelections   map[string]RaidSelectionRule `json:"raid_selections,omitempty"`
+	// P3-1 deep itemization, armor legality, soft acquisition & baseline controls.
+	ArmorRestrictions    []string        `json:"armor_restrictions,omitempty"`
+	MaxASF               *int            `json:"max_asf,omitempty"`
+	MinMaxDex            *int            `json:"min_max_dex,omitempty"`
+	RequireCentered      bool            `json:"require_centered,omitempty"`
+	OwnedPreferenceMode  string          `json:"owned_preference_mode,omitempty"`
+	UnownedItemPenalty   float64         `json:"unowned_item_penalty,omitempty"`
+	RaidItemPenalty      float64         `json:"raid_item_penalty,omitempty"`
+	EnableSetAugments    bool            `json:"enable_set_augments,omitempty"`
+	EnableInlineAugments bool            `json:"enable_inline_augments,omitempty"`
+	PreventAugmentMLBump bool            `json:"prevent_augment_ml_bump,omitempty"`
+	BaselineBonuses      []BaselineBonus `json:"baseline_bonuses,omitempty"`
+}
+
+// SwapSetPayload runs bounded slot swaps starting from an existing gearset.
+type SwapSetPayload struct {
+	OptimizationPayload
+	BaseEquipped     map[string]string `json:"base_equipped"`
+	SwapSlots        []string          `json:"swap_slots,omitempty"`
+	MaxSwappedSlots  int               `json:"max_swapped_slots,omitempty"`
+	PreserveCoreSets bool              `json:"preserve_core_sets"`
+}
+
+// LevelingLadderPayload solves a multi-breakpoint leveling progression in one solver pass.
+type LevelingLadderPayload struct {
+	OptimizationPayload
+	LadderBreakpoints  []int `json:"ladder_breakpoints"`
+	PreferCarryForward bool  `json:"prefer_carry_forward"`
+}
+
+// LadderMilestone holds the solved gearset and carry-forward diff for one level breakpoint.
+type LadderMilestone struct {
+	Level             int            `json:"level"`
+	Success           bool           `json:"success"`
+	ErrorMessage      string         `json:"errorMessage,omitempty"`
+	Result            *ResultPayload `json:"result,omitempty"`
+	CarryForwardSlots []string       `json:"carryForwardSlots"`
+	NewSlots          []string       `json:"newSlots"`
+	CarriedCount      int            `json:"carriedCount"`
+	TotalSlots        int            `json:"totalSlots"`
+}
+
+// LadderStatRow tracks one prioritized stat's realized value across ladder breakpoints.
+type LadderStatRow struct {
+	Stat   string             `json:"stat"`
+	Tier   int                `json:"tier"`
+	Values map[string]float64 `json:"values"`
+}
+
+// LadderFarmingItem summarizes a unique item used across one or more milestones.
+type LadderFarmingItem struct {
+	Name       string  `json:"name"`
+	Slot       string  `json:"slot"`
+	ML         int     `json:"ml"`
+	Pack       *string `json:"pack,omitempty"`
+	IsRaid     bool    `json:"isRaid"`
+	FirstLevel int     `json:"firstLevel"`
+	LastLevel  int     `json:"lastLevel"`
+	Levels     []int   `json:"levels"`
+}
+
+// LadderPackSummary aggregates unique item and raid counts per adventure pack.
+type LadderPackSummary struct {
+	Pack      string `json:"pack"`
+	ItemCount int    `json:"itemCount"`
+	RaidCount int    `json:"raidCount"`
+}
+
+// LadderFarmingSummary lists deduplicated items and packs required across the ladder.
+type LadderFarmingSummary struct {
+	Items                   []LadderFarmingItem `json:"items"`
+	Packs                   []LadderPackSummary `json:"packs"`
+	TotalUniqueItems        int                 `json:"totalUniqueItems"`
+	TotalRaidItems          int                 `json:"totalRaidItems"`
+	TotalCarriedTransitions int                 `json:"totalCarriedTransitions"`
+}
+
+// LevelingLadderResult is returned by RunLevelingLadder.
+type LevelingLadderResult struct {
+	Success            bool                  `json:"success"`
+	ErrorMessage       string                `json:"errorMessage,omitempty"`
+	TimeTaken          float64               `json:"timeTaken"`
+	Breakpoints        []int                 `json:"breakpoints"`
+	PreferCarryForward bool                  `json:"preferCarryForward"`
+	Milestones         []LadderMilestone     `json:"milestones"`
+	StatProgression    []LadderStatRow       `json:"statProgression"`
+	FarmingSummary     *LadderFarmingSummary `json:"farmingSummary,omitempty"`
+	Warnings           []GearsetWarning      `json:"warnings,omitempty"`
 }
 
 // AlternativesPayload drives the on-demand "what else could go in this slot"
@@ -869,7 +997,11 @@ type ResultPayload struct {
 	// Degraded is a convenience mirror of TierReport.Degraded, populated by Go
 	// after unmarshaling so callers need not walk into the report. Python emits
 	// it only inside tierReport.
-	Degraded bool `json:"degraded,omitempty"`
+	Degraded            bool                     `json:"degraded,omitempty"`
+	AlternativeGearsets []map[string]interface{} `json:"alternativeGearsets,omitempty"`
+	ParadigmComparison  map[string]interface{}   `json:"paradigmComparison,omitempty"`
+	UnmetFloors         []map[string]interface{} `json:"unmetFloors,omitempty"`
+	SwapSummary         map[string]interface{}   `json:"swapSummary,omitempty"`
 }
 
 // TierStageReport is one tier stage of the sequential solve.
@@ -930,7 +1062,6 @@ const maxLogLines = 2000
 
 func (a *App) addLog(msg string) {
 	a.logsMu.Lock()
-	defer a.logsMu.Unlock()
 	a.logs = append(a.logs, msg)
 	if len(a.logs) > maxLogLines {
 		// Re-slice onto a fresh array rather than a.logs[n:], which would keep
@@ -939,6 +1070,8 @@ func (a *App) addLog(msg string) {
 		copy(trimmed, a.logs[len(a.logs)-maxLogLines:])
 		a.logs = trimmed
 	}
+	a.logsMu.Unlock()
+	a.emitEvent("solver:log", msg)
 }
 
 // ParseMetadata triggers the Phase 2 XML parsing logic.
@@ -949,72 +1082,99 @@ func (a *App) ParseMetadata(filePath string) error {
 	return nil
 }
 
-// runSolver marshals payload, writes it to a UNIQUE temp file, invokes the
-// bundled solver, and returns the raw JSON from the captured JSON_RESULT line.
-//
-// solverCommand builds the solver invocation: binary, payload path, working
-// directory and environment.
-//
-// Split out of runSolver so the properties that are easy to get wrong and
-// invisible at runtime — a working directory the app cannot write to, a missing
-// environment variable — can be asserted without running a solve.
-func (a *App) solverCommand(payloadPath string) *exec.Cmd {
-	cmd := exec.Command(a.solverPath, payloadPath)
+// CancelOptimization cancels every currently executing optimization subprocess.
+func (a *App) CancelOptimization() bool {
+	a.solvesMu.Lock()
+	cancels := make([]context.CancelFunc, 0, len(a.activeSolves))
+	for _, cancel := range a.activeSolves {
+		cancels = append(cancels, cancel)
+	}
+	a.solvesMu.Unlock()
+	for _, cancel := range cancels {
+		cancel()
+	}
+	if len(cancels) > 0 {
+		a.addLog("Cancelling active optimization...")
+	}
+	return len(cancels) > 0
+}
 
-	// The solver writes gearset_output.txt (a human-readable dump of the run)
-	// relative to ITS working directory, which it inherits from this process.
-	// That is the same defect 0.5.1 fixed in SaveGearset: for a double-clicked
-	// .app the working directory is not the user's home, and on a read-only
-	// volume the write fails outright — it has only ever worked because the app
-	// gets launched from the repo during development. Pointing it at the user
-	// data directory makes the file both writable and findable.
-	//
-	// Nothing reads this file back; it exists for a human to look at.
-	if dir, err := userDataDir(); err == nil {
+// shutdown is registered as Wails OnShutdown to terminate running solver process
+// groups and close app.db cleanly when the window exits.
+func (a *App) shutdown(ctx context.Context) {
+	a.CancelOptimization()
+	a.baseCtxMu.Lock()
+	cancel := a.appCancel
+	a.baseCtxMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+
+	done := make(chan struct{})
+	go func() {
+		a.solvesWg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+	case <-ctx.Done():
+	}
+
+	if a.appDB != nil {
+		_ = a.appDB.Close()
+	}
+}
+
+// solverCommandContext constructs the solver subprocess command configured with an
+// isolated per-run scratch working directory, process group termination hooks,
+// and catalog/solver environment variables.
+func (a *App) solverCommandContext(ctx context.Context, payloadPath, scratchDir string) *exec.Cmd {
+	solverPath, glpsolPath, solverDir := a.solverPathsSnapshot()
+	cmd := exec.CommandContext(ctx, solverPath, payloadPath)
+	configureSolverProcessGroup(cmd)
+
+	if scratchDir != "" {
+		cmd.Dir = scratchDir
+	} else if dir, err := userDataDirVar(); err == nil {
 		if err := os.MkdirAll(dir, 0755); err == nil {
 			cmd.Dir = dir
 		}
 	}
 
-	// GLPSOL_PATH tells optimizer.py's _glpk_cmd() exactly which bundled
-	// glpsol to run instead of a hardcoded install path (see
-	// docs/PHASE10_HANDOFF.md). LD_LIBRARY_PATH/DYLD_LIBRARY_PATH are set
-	// unconditionally as a cross-platform fallback so glpsol's shared
-	// libraries (co-extracted into a.solverDir) resolve even if a build's
-	// dynamic-linker patching step (macOS's install_name_tool, see
-	// build-mac.sh) was skipped or is incomplete for a given platform;
-	// they're harmless no-ops on platforms/binaries that don't need them.
-	// DDO_CATALOG_DB gives solver.py the same seeded catalog path Go's own
-	// caches read (a.catalogDBPath, set once by ensureCatalogSeeded() in
-	// startup() — see catalog_seed.go). Python no longer depends on
-	// inheriting the Go process's working directory, or on DDOBuilderV2
-	// existing on disk at all (docs/0.5.0/00_ETL_START_HERE.md Phase 6).
-	catalogAbsPath, absErr := filepath.Abs(a.catalogDBPath)
+	activeCat := a.activeCatalogPath()
+	catalogAbsPath, absErr := filepath.Abs(activeCat)
 	if absErr != nil {
-		catalogAbsPath = a.catalogDBPath
+		catalogAbsPath = activeCat
 	}
-	cmd.Env = append(os.Environ(),
-		"GLPSOL_PATH="+a.glpsolPath,
-		"LD_LIBRARY_PATH="+a.solverDir,
-		"DYLD_LIBRARY_PATH="+a.solverDir,
+	env := append(os.Environ(),
+		"GLPSOL_PATH="+glpsolPath,
+		"LD_LIBRARY_PATH="+solverDir,
+		"DYLD_LIBRARY_PATH="+solverDir,
 		"DDO_CATALOG_DB="+catalogAbsPath,
 	)
+	if scratchDir != "" {
+		env = append(env,
+			"DDO_SOLVER_LOG_DIR="+scratchDir,
+			"TMPDIR="+scratchDir,
+			"TEMP="+scratchDir,
+			"TMP="+scratchDir,
+		)
+	}
+	cmd.Env = env
 	return cmd
 }
 
-// Two behaviors that matter (docs/PHASE10_PLAN.md §2.7, §7.2):
-//
-//  1. The payload file is created with os.CreateTemp rather than a hardcoded
-//     path. RunOptimization and GetSlotAlternatives are independent entry
-//     points and the UI can fire one while the other is running; a shared
-//     filename would let two calls clobber each other's payload.
-//  2. If a JSON_RESULT line was captured, it is returned REGARDLESS of exit
-//     code. solver.py exits 1 on every validation failure after printing the
-//     real message, so discarding the captured payload on a non-zero exit
-//     would surface every one of those messages to the user as "exit status 1".
-//     An error is synthesized from cmd.Wait only when no JSON_RESULT was seen.
+func (a *App) solverCommand(payloadPath string) *exec.Cmd {
+	return a.solverCommandContext(a.baseContext(), payloadPath, os.TempDir())
+}
+
 func (a *App) runSolver(payload any) (json.RawMessage, error) {
-	if a.solverPath == "" {
+	return a.runSolverContext(a.baseContext(), payload, false)
+}
+
+func (a *App) runSolverContext(ctx context.Context, payload any, trackCancel bool) (json.RawMessage, error) {
+	if a.configuredSolverPath() == "" {
 		if err := a.extractSolver(); err != nil {
 			return nil, fmt.Errorf("solver not available: %w", err)
 		}
@@ -1026,23 +1186,44 @@ func (a *App) runSolver(payload any) (json.RawMessage, error) {
 		return nil, err
 	}
 
-	tmp, err := os.CreateTemp("", "ddo_payload_*.json")
+	scratchDir, err := os.MkdirTemp("", "ddo-solve-*")
 	if err != nil {
 		return nil, err
 	}
-	tmpFile := tmp.Name()
-	defer os.Remove(tmpFile)
-	if _, err := tmp.Write(payloadBytes); err != nil {
-		tmp.Close()
-		return nil, err
-	}
-	if err := tmp.Close(); err != nil {
+	defer os.RemoveAll(scratchDir)
+
+	payloadPath := filepath.Join(scratchDir, "payload.json")
+	if err := os.WriteFile(payloadPath, payloadBytes, 0600); err != nil {
 		return nil, err
 	}
 
+	runCtx, runCancel := context.WithCancel(ctx)
+	var solveID uint64
+	if trackCancel {
+		a.solvesMu.Lock()
+		a.nextSolveID++
+		solveID = a.nextSolveID
+		if a.activeSolves == nil {
+			a.activeSolves = make(map[uint64]context.CancelFunc)
+		}
+		a.activeSolves[solveID] = runCancel
+		a.solvesWg.Add(1)
+		a.solvesMu.Unlock()
+		defer func() {
+			a.solvesMu.Lock()
+			delete(a.activeSolves, solveID)
+			a.solvesMu.Unlock()
+			a.solvesWg.Done()
+		}()
+	}
+	defer runCancel()
+
 	a.addLog("Invoking solver...")
-	cmd := a.solverCommand(tmpFile)
-	stdout, _ := cmd.StdoutPipe()
+	cmd := a.solverCommandContext(runCtx, payloadPath, scratchDir)
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
 	cmd.Stderr = cmd.Stdout
 
 	if err := cmd.Start(); err != nil {
@@ -1062,8 +1243,16 @@ func (a *App) runSolver(payload any) (json.RawMessage, error) {
 			a.addLog(line)
 		}
 	}
+	scanErr := scanner.Err()
 
 	waitErr := cmd.Wait()
+	if errors.Is(runCtx.Err(), context.Canceled) {
+		a.addLog("Optimization cancelled by user.")
+		return nil, fmt.Errorf("Optimization cancelled.")
+	}
+	if scanErr != nil {
+		a.addLog("Warning reading solver output: " + scanErr.Error())
+	}
 	if waitErr != nil {
 		a.addLog("Solver exited with error: " + waitErr.Error())
 		if captured == nil {
@@ -1083,31 +1272,155 @@ func (a *App) runSolver(payload any) (json.RawMessage, error) {
 // gearset payload while still refusing to grow without limit.
 const solverMaxLine = 16 * 1024 * 1024
 
-// RunOptimization triggers the bundled solver binary with the given payload.
+func (a *App) withExpandedRaidExclusions(cfg OptimizationPayload) OptimizationPayload {
+	if len(cfg.RaidSelections) == 0 {
+		return cfg
+	}
+	snap := a.catalog.Load()
+	if snap == nil || len(snap.Raids) == 0 {
+		return cfg
+	}
+	raidExcl := expandRaidSelectionExclusions(snap.Raids, cfg.RaidSelections)
+	if len(raidExcl) == 0 {
+		return cfg
+	}
+	seen := make(map[string]bool, len(cfg.ExcludedItems)+len(raidExcl))
+	merged := make([]string, 0, len(cfg.ExcludedItems)+len(raidExcl))
+	for _, name := range cfg.ExcludedItems {
+		if !seen[name] {
+			seen[name] = true
+			merged = append(merged, name)
+		}
+	}
+	for _, name := range raidExcl {
+		if !seen[name] {
+			seen[name] = true
+			merged = append(merged, name)
+		}
+	}
+	sort.Strings(merged)
+	cfg.ExcludedItems = merged
+	return cfg
+}
+
+func (a *App) initNativeHighs() error {
+	_, _, solverDir := a.solverPathsSnapshot()
+	if solverDir == "" {
+		if err := a.extractSolver(); err != nil {
+			// Fallback to auto-discovery (e.g. unit tests)
+			return highs.Init("")
+		}
+		_, _, solverDir = a.solverPathsSnapshot()
+	}
+	for _, libName := range highs.DefaultLibraryNames() {
+		cand := filepath.Join(solverDir, libName)
+		if _, err := os.Stat(cand); err == nil {
+			return highs.Init(cand)
+		}
+	}
+	return highs.Init("")
+}
+
+func evalResultToResultPayload(ev rules.EvalResult) (ResultPayload, error) {
+	raw, err := json.Marshal(ev)
+	if err != nil {
+		return ResultPayload{}, err
+	}
+	var res ResultPayload
+	if err := json.Unmarshal(raw, &res); err != nil {
+		return ResultPayload{}, err
+	}
+	return res, nil
+}
+
+// RunOptimization runs the native Go + libhighs optimizer (or recalculation when mode == "calculate").
 func (a *App) RunOptimization(config OptimizationPayload) (ResultPayload, error) {
 	if config.Mode == "" && config.CalculateOnly {
 		config.Mode = "calculate"
 	}
 
+	if config.Mode == "calculate" || config.CalculateOnly {
+		reqBytes, err := json.Marshal(config)
+		if err != nil {
+			return ResultPayload{Success: false, ErrorMessage: err.Error()}, err
+		}
+		var rReq RecalculationRequest
+		if err := json.Unmarshal(reqBytes, &rReq); err != nil {
+			return ResultPayload{Success: false, ErrorMessage: err.Error()}, err
+		}
+		return a.RecalculateGearset(rReq)
+	}
+
+	solverPayload := a.withExpandedRaidExclusions(config)
 	started := time.Now()
-	raw, err := a.runSolver(config)
-	if err != nil {
+
+	if err := a.initNativeHighs(); err != nil {
 		a.recordRun(config, solveMode(config), ResultPayload{}, time.Since(started).Seconds(), err)
 		return ResultPayload{Success: false, ErrorMessage: err.Error()}, err
 	}
 
-	var richResult ResultPayload
-	if err := json.Unmarshal(raw, &richResult); err != nil {
-		return ResultPayload{Success: false, ErrorMessage: "Could not read the solver's result: " + err.Error()}, err
+	db, err := catalog.Open(a.activeCatalogPath())
+	if err != nil {
+		a.recordRun(config, solveMode(config), ResultPayload{}, time.Since(started).Seconds(), err)
+		return ResultPayload{Success: false, ErrorMessage: err.Error()}, err
+	}
+	defer db.Close()
+
+	reqBytes, err := json.Marshal(solverPayload)
+	if err != nil {
+		return ResultPayload{Success: false, ErrorMessage: err.Error()}, err
+	}
+	var sReq milp.SolveRequest
+	if err := json.Unmarshal(reqBytes, &sReq); err != nil {
+		return ResultPayload{Success: false, ErrorMessage: err.Error()}, err
 	}
 
-	if !richResult.Success && richResult.ErrorMessage != "" {
-		// Solver explicitly returned a failure JSON payload.
-		a.recordRun(config, solveMode(config), richResult, time.Since(started).Seconds(), nil)
-		return richResult, nil
+	var richResult ResultPayload
+	if sReq.TopK > 1 {
+		variants, rep, err := milp.RunTopK(db, sReq)
+		if err != nil {
+			a.recordRun(config, solveMode(config), ResultPayload{}, time.Since(started).Seconds(), err)
+			return ResultPayload{Success: false, ErrorMessage: err.Error()}, err
+		}
+		if rep.Failed || len(variants) == 0 {
+			res := ResultPayload{Success: false, ErrorMessage: rep.Reason}
+			a.recordRun(config, solveMode(config), res, time.Since(started).Seconds(), nil)
+			return res, nil
+		}
+		richResult, err = evalResultToResultPayload(variants[0].Result)
+		if err != nil {
+			return ResultPayload{Success: false, ErrorMessage: err.Error()}, err
+		}
+		if len(variants) > 1 {
+			alts := make([]map[string]interface{}, 0, len(variants))
+			for _, v := range variants {
+				vBytes, _ := json.Marshal(v)
+				var vm map[string]interface{}
+				if json.Unmarshal(vBytes, &vm) == nil {
+					alts = append(alts, vm)
+				}
+			}
+			richResult.AlternativeGearsets = alts
+		}
+	} else {
+		ev, rep, err := milp.RunOptimization(db, sReq)
+		if err != nil {
+			a.recordRun(config, solveMode(config), ResultPayload{}, time.Since(started).Seconds(), err)
+			return ResultPayload{Success: false, ErrorMessage: err.Error()}, err
+		}
+		if rep.Failed {
+			res := ResultPayload{Success: false, ErrorMessage: rep.Reason}
+			a.recordRun(config, solveMode(config), res, time.Since(started).Seconds(), nil)
+			return res, nil
+		}
+		richResult, err = evalResultToResultPayload(ev)
+		if err != nil {
+			return ResultPayload{Success: false, ErrorMessage: err.Error()}, err
+		}
 	}
+
 	richResult.Success = true
-	richResult.TimeTaken = 0
+	richResult.TimeTaken = time.Since(started).Seconds()
 	if richResult.TierReport != nil {
 		richResult.Degraded = richResult.TierReport.Degraded
 	}
@@ -1115,8 +1428,109 @@ func (a *App) RunOptimization(config OptimizationPayload) (ResultPayload, error)
 	if shouldRecordSuggestion(config, richResult) {
 		a.recordSuggestion(config, richResult)
 	}
-	a.recordRun(config, solveMode(config), richResult, time.Since(started).Seconds(), nil)
+	a.recordRun(config, solveMode(config), richResult, richResult.TimeTaken, nil)
 	return richResult, nil
+}
+
+// OptimizeSwapSet optimizes up to MaxSwappedSlots slot replacements relative to BaseEquipped.
+func (a *App) OptimizeSwapSet(payload SwapSetPayload) (ResultPayload, error) {
+	payload.OptimizationPayload = a.withExpandedRaidExclusions(payload.OptimizationPayload)
+	payload.Mode = "swap_set"
+	payload.CalculateOnly = false
+
+	started := time.Now()
+	if err := a.initNativeHighs(); err != nil {
+		a.recordRun(payload.OptimizationPayload, "optimize", ResultPayload{}, time.Since(started).Seconds(), err)
+		return ResultPayload{Success: false, ErrorMessage: err.Error()}, err
+	}
+
+	db, err := catalog.Open(a.activeCatalogPath())
+	if err != nil {
+		a.recordRun(payload.OptimizationPayload, "optimize", ResultPayload{}, time.Since(started).Seconds(), err)
+		return ResultPayload{Success: false, ErrorMessage: err.Error()}, err
+	}
+	defer db.Close()
+
+	reqBytes, err := json.Marshal(payload)
+	if err != nil {
+		return ResultPayload{Success: false, ErrorMessage: err.Error()}, err
+	}
+	var sReq milp.SwapRequest
+	if err := json.Unmarshal(reqBytes, &sReq); err != nil {
+		return ResultPayload{Success: false, ErrorMessage: err.Error()}, err
+	}
+
+	ev, rep, err := milp.RunSwapSet(db, sReq)
+	if err != nil {
+		a.recordRun(payload.OptimizationPayload, "optimize", ResultPayload{}, time.Since(started).Seconds(), err)
+		return ResultPayload{Success: false, ErrorMessage: err.Error()}, err
+	}
+	if rep.Failed {
+		res := ResultPayload{Success: false, ErrorMessage: rep.Reason}
+		a.recordRun(payload.OptimizationPayload, "optimize", res, time.Since(started).Seconds(), nil)
+		return res, nil
+	}
+
+	richResult, err := evalResultToResultPayload(ev)
+	if err != nil {
+		return ResultPayload{Success: false, ErrorMessage: err.Error()}, err
+	}
+	richResult.Success = true
+	richResult.TimeTaken = time.Since(started).Seconds()
+	if richResult.TierReport != nil {
+		richResult.Degraded = richResult.TierReport.Degraded
+	}
+	if shouldRecordSuggestion(payload.OptimizationPayload, richResult) {
+		a.recordSuggestion(payload.OptimizationPayload, richResult)
+	}
+	a.recordRun(payload.OptimizationPayload, "optimize", richResult, richResult.TimeTaken, nil)
+	return richResult, nil
+}
+
+// RunLevelingLadder solves a sequence of level breakpoints natively in Go
+// and returns per-milestone gearsets, carry-forward reuse, stat progression, and farming list.
+func (a *App) RunLevelingLadder(payload LevelingLadderPayload) (LevelingLadderResult, error) {
+	payload.OptimizationPayload = a.withExpandedRaidExclusions(payload.OptimizationPayload)
+	payload.Mode = "leveling_ladder"
+	payload.CalculateOnly = false
+
+	started := time.Now()
+	if err := a.initNativeHighs(); err != nil {
+		return LevelingLadderResult{Success: false, ErrorMessage: err.Error()}, err
+	}
+
+	db, err := catalog.Open(a.activeCatalogPath())
+	if err != nil {
+		return LevelingLadderResult{Success: false, ErrorMessage: err.Error()}, err
+	}
+	defer db.Close()
+
+	reqBytes, err := json.Marshal(payload)
+	if err != nil {
+		return LevelingLadderResult{Success: false, ErrorMessage: err.Error()}, err
+	}
+	var lReq milp.LadderRequest
+	if err := json.Unmarshal(reqBytes, &lReq); err != nil {
+		return LevelingLadderResult{Success: false, ErrorMessage: err.Error()}, err
+	}
+
+	out, err := milp.RunLevelingLadder(db, lReq)
+	if err != nil {
+		return LevelingLadderResult{Success: false, ErrorMessage: err.Error()}, err
+	}
+	outBytes, err := json.Marshal(out)
+	if err != nil {
+		return LevelingLadderResult{Success: false, ErrorMessage: err.Error()}, err
+	}
+	var result LevelingLadderResult
+	if err := json.Unmarshal(outBytes, &result); err != nil {
+		return LevelingLadderResult{
+			Success:      false,
+			ErrorMessage: "Could not read leveling ladder result: " + err.Error(),
+		}, err
+	}
+	result.TimeTaken = time.Since(started).Seconds()
+	return result, nil
 }
 
 // solveMode is the mode a run is recorded under. `run.mode`'s CHECK constraint
@@ -1268,6 +1682,8 @@ func (a *App) GetSlotAlternatives(payload AlternativesPayload) (AlternativesResu
 		payload.Count = maxAlternatives
 	}
 
+	payload.OptimizationPayload = a.withExpandedRaidExclusions(payload.OptimizationPayload)
+
 	raw, err := a.runSolver(payload)
 	if err != nil {
 		return AlternativesResult{Success: false, Slot: payload.TargetSlot, ErrorMessage: err.Error()}, err
@@ -1296,11 +1712,14 @@ const (
 // Weapon2 should be empty (two-handed, bow, etc.). This mirrors the
 // w2_list == ['none'] branches of python/solver.py resolve_weapon_lists.
 func isWeapon2Locked(cfg OptimizationPayload) bool {
+	if cfg.BuildType == "Tank" {
+		return false
+	}
 	switch cfg.WeaponStyle {
-	case "Two Handed Fighting":
+	case "Two Handed Fighting", "Bow", "Quarterstaff", "Two-Handed Weapon":
 		return true
-	case "Bow":
-		return true
+	case "Repeating Crossbow", "Great Crossbow", "Dual Crossbow":
+		return !cfg.RunearmUse
 	case "Single Weapon Fighting":
 		if cfg.Swashbuckling {
 			return false
@@ -1329,9 +1748,13 @@ func (a *App) GetAvailableItems(slot string, maxLevel int, searchTerm string) []
 	if !a.awaitCaches("GetAvailableItems") {
 		return results
 	}
+	snap := a.catalog.Load()
+	if snap == nil {
+		return results
+	}
 	minLvl := maxLevel - 10
 	searchTermLower := strings.ToLower(searchTerm)
-	for _, item := range a.itemsCache {
+	for _, item := range snap.Items {
 		if item.MinLevel >= minLvl && item.MinLevel <= maxLevel {
 			for _, s := range item.EquipmentSlot.Slots {
 				slotName := s.Local
@@ -1357,68 +1780,74 @@ func (a *App) GetItemDetails(itemName string) models.XMLItem {
 	if !a.awaitCaches("GetItemDetails") {
 		return models.XMLItem{}
 	}
-	if idx, ok := a.itemsByName[itemName]; ok && idx < len(a.itemsCache) {
-		return a.itemsCache[idx]
+	snap := a.catalog.Load()
+	if snap == nil {
+		return models.XMLItem{}
+	}
+	if idx, ok := snap.ItemsByName[itemName]; ok && idx < len(snap.Items) {
+		return snap.Items[idx]
 	}
 	return models.XMLItem{}
 }
 
 // GetSetBonus returns a named set's full tier detail.
-//
-// GetSetBonus, GetAugmentByName and GetFiligreeByName share one contract: exact
-// name match, index-backed, and a ZERO-VALUE struct (not an error) on a miss, so
-// the frontend can treat an empty Type/Name as the single not-found signal.
 func (a *App) GetSetBonus(name string) models.XMLSetBonus {
 	if !a.awaitCaches("GetSetBonus") {
 		return models.XMLSetBonus{}
 	}
-	if idx, ok := a.setsByName[name]; ok && idx < len(a.setBonusCache) {
-		return a.setBonusCache[idx]
+	snap := a.catalog.Load()
+	if snap == nil {
+		return models.XMLSetBonus{}
+	}
+	if idx, ok := snap.SetsByName[name]; ok && idx < len(snap.SetBonuses) {
+		return snap.SetBonuses[idx]
 	}
 	return models.XMLSetBonus{}
 }
 
 // GetAugmentByName returns one augment's full detail by exact name.
-//
-// Deliberately NOT filtered by MinLevel or slot color, unlike
-// GetAvailableAugments: an augment that is already socketed must stay resolvable
-// for display regardless of the current max_level setting or which color slot it
-// occupies (docs/ITEM_DETAIL_SPEC.md §4.5, EC-9).
 func (a *App) GetAugmentByName(name string) models.XMLAugment {
 	if !a.awaitCaches("GetAugmentByName") {
 		return models.XMLAugment{}
 	}
-	if idx, ok := a.augmentsByName[name]; ok && idx < len(a.augmentsCache) {
-		return a.augmentsCache[idx]
+	snap := a.catalog.Load()
+	if snap == nil {
+		return models.XMLAugment{}
+	}
+	if idx, ok := snap.AugmentsByName[name]; ok && idx < len(snap.Augments) {
+		return snap.Augments[idx]
 	}
 	return models.XMLAugment{}
 }
 
-// GetFiligreeByName returns one filigree's full detail by exact name, unfiltered
-// — same rationale as GetAugmentByName.
+// GetFiligreeByName returns one filigree's full detail by exact name, unfiltered.
 func (a *App) GetFiligreeByName(name string) models.XMLFiligree {
 	if !a.awaitCaches("GetFiligreeByName") {
 		return models.XMLFiligree{}
 	}
-	if idx, ok := a.filigreesByName[name]; ok && idx < len(a.filigreesCache) {
-		return a.filigreesCache[idx]
+	snap := a.catalog.Load()
+	if snap == nil {
+		return models.XMLFiligree{}
+	}
+	if idx, ok := snap.FiligreesByName[name]; ok && idx < len(snap.Filigrees) {
+		return snap.Filigrees[idx]
 	}
 	return models.XMLFiligree{}
 }
 
-// GetAvailableAugments returns augments matching a given slot type (e.g. Green), maxLevel, and search term
+// GetAvailableAugments returns augments matching a given slot type, maxLevel, and search term
 func (a *App) GetAvailableAugments(slotType string, maxLevel int, searchTerm string) []models.XMLAugment {
 	results := make([]models.XMLAugment, 0)
 	if !a.awaitCaches("GetAvailableAugments") {
 		return results
 	}
+	snap := a.catalog.Load()
+	if snap == nil {
+		return results
+	}
 	searchTermLower := strings.ToLower(searchTerm)
 
-	// DDO Rules mapping - green takes yellow or blue, purple takes clear or blue, etc.
-	// But in DDOBuilder, augments specify which types they can fit into via multiple <Type> elements!
-	// E.g. <Type>Blue</Type>, <Type>Green</Type>
-
-	for _, aug := range a.augmentsCache {
+	for _, aug := range snap.Augments {
 		if aug.MinLevel <= maxLevel {
 			matchType := false
 			for _, t := range aug.Types {
@@ -1449,9 +1878,13 @@ func (a *App) GetAvailableFiligrees(searchTerm string) []models.XMLFiligree {
 	if !a.awaitCaches("GetAvailableFiligrees") {
 		return results
 	}
+	snap := a.catalog.Load()
+	if snap == nil {
+		return results
+	}
 	searchTermLower := strings.ToLower(searchTerm)
 
-	for _, fil := range a.filigreesCache {
+	for _, fil := range snap.Filigrees {
 		if searchTermLower == "" ||
 			strings.Contains(strings.ToLower(fil.Name), searchTermLower) ||
 			strings.Contains(strings.ToLower(fil.SetName), searchTermLower) ||
@@ -1538,14 +1971,16 @@ func payloadAsMap(payload OptimizationPayload) (map[string]interface{}, error) {
 	return config, nil
 }
 
-// nameResolver opens the catalog for the duration of one operation and returns
-// a closer. Names resolve to UUIDs at write time; nothing keeps the catalog
-// open for it.
+// nameResolver returns the active SQLCatalog UUID index without opening SQLite
+// when the live snapshot already matches the configured path, falling back to
+// opening the active catalog DB cleanly otherwise.
 func (a *App) nameResolver() (*appdb.SQLCatalog, func(), error) {
-	path := a.catalogDBPath
-	if path == "" {
-		path = catalogPath()
+	snap := a.catalog.Load()
+	override := a.configuredCatalogPath()
+	if snap != nil && snap.ByUUID != nil && (override == "" || override == snap.DBPath) {
+		return snap.ByUUID, func() {}, nil
 	}
+	path := a.activeCatalogPath()
 	catalogDB, err := catalog.Open(path)
 	if err != nil {
 		return nil, func() {}, fmt.Errorf("cannot resolve item names without the catalog: %w", err)
@@ -1751,42 +2186,41 @@ func (a *App) SearchItems(mode, query string, minLevel, maxLevel int, slot strin
 		return StatSearchResult{Success: false, Mode: "stat", ErrorMessage: "Pick a stat to search for."}, nil
 	}
 
-	payload := StatSearchPayload{
-		Mode:     "stat_search",
-		Stat:     query,
-		MaxLevel: maxLevel,
-		MinLevel: minLevel,
-	}
-	raw, err := a.runSolver(payload)
+	db, err := catalog.Open(a.activeCatalogPath())
 	if err != nil {
 		return StatSearchResult{Success: false, Mode: "stat", Stat: query, ErrorMessage: err.Error()}, err
 	}
-	var result StatSearchResult
-	if err := json.Unmarshal(raw, &result); err != nil {
-		return StatSearchResult{Success: false, Mode: "stat", Stat: query, ErrorMessage: "Could not read the solver's result: " + err.Error()}, err
-	}
-	result.Mode = "stat"
-	if result.ErrorMessage != "" && !result.Success {
-		return result, nil
-	}
-	result.Success = true
+	defer db.Close()
 
-	filtered := make([]StatSearchEntry, 0, len(result.Results))
-	for _, entry := range result.Results {
-		// Filigrees have no minimum level at all, so the window says nothing
-		// about them and is not applied — filtering them out by an ML they do
-		// not have would just make them unfindable. Items and augments both
-		// have one and are held to it.
+	rawEntries, err := rules.SearchCatalogByStat(db, query, minLevel, maxLevel)
+	if err != nil {
+		return StatSearchResult{Success: false, Mode: "stat", Stat: query, ErrorMessage: err.Error()}, err
+	}
+
+	filtered := make([]StatSearchEntry, 0, len(rawEntries))
+	for _, entry := range rawEntries {
 		if entry.SourceType != "filigree" && (entry.ML < minLevel || entry.ML > maxLevel) {
 			continue
 		}
 		if !slotMatches(entry.Slots, slot, entry.SourceType) {
 			continue
 		}
-		filtered = append(filtered, entry)
+		filtered = append(filtered, StatSearchEntry{
+			SourceType: entry.SourceType,
+			SourceName: entry.SourceName,
+			BonusType:  entry.BonusType,
+			Value:      entry.Value,
+			ML:         entry.ML,
+			Slots:      entry.Slots,
+			Pack:       entry.Pack,
+		})
 	}
-	result.Results = filtered
-	return result, nil
+	return StatSearchResult{
+		Stat:    query,
+		Mode:    "stat",
+		Results: filtered,
+		Success: true,
+	}, nil
 }
 
 // slotMatches reports whether a result belongs in a slot-filtered answer.
@@ -1819,11 +2253,17 @@ func (a *App) searchItemsByName(query string, minLevel, maxLevel int, slot strin
 		result.ErrorMessage = "The item catalog is still loading — try again in a moment."
 		return result
 	}
+	snap := a.catalog.Load()
+	if snap == nil {
+		result.Success = false
+		result.ErrorMessage = "The item catalog is unavailable."
+		return result
+	}
 
 	needle := strings.ToLower(query)
 
-	for i := range a.itemsCache {
-		item := &a.itemsCache[i]
+	for i := range snap.Items {
+		item := &snap.Items[i]
 		if !strings.Contains(strings.ToLower(item.Name), needle) {
 			continue
 		}
@@ -1853,8 +2293,8 @@ func (a *App) searchItemsByName(query string, minLevel, maxLevel int, slot strin
 	}
 
 	if slot == "" {
-		for i := range a.augmentsCache {
-			aug := &a.augmentsCache[i]
+		for i := range snap.Augments {
+			aug := &snap.Augments[i]
 			if !strings.Contains(strings.ToLower(aug.Name), needle) {
 				continue
 			}
@@ -1869,11 +2309,8 @@ func (a *App) searchItemsByName(query string, minLevel, maxLevel int, slot strin
 			})
 		}
 
-		// Filigrees have no minimum level at all, so a level window says
-		// nothing about them and is not applied — filtering them out by an ML
-		// they do not have would just make them unfindable.
-		for i := range a.filigreesCache {
-			fil := &a.filigreesCache[i]
+		for i := range snap.Filigrees {
+			fil := &snap.Filigrees[i]
 			if !strings.Contains(strings.ToLower(fil.Name), needle) {
 				continue
 			}

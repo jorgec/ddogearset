@@ -234,6 +234,16 @@ func ListRuns(db *sql.DB, buildUUID string, limit int) ([]RunRecord, error) {
 	return out, rows.Err()
 }
 
+// RunDetail holds the full recorded snapshot of one historical run for inspection
+// and A/B diffing in the frontend Run History view.
+type RunDetail struct {
+	RunUUID       string                   `json:"runUuid"`
+	RealizedStats map[string]float64       `json:"realizedStats"`
+	OtherStats    map[string]float64       `json:"otherStats"`
+	ActiveSets    []string                 `json:"activeSets"`
+	Warnings      []map[string]interface{} `json:"warnings"`
+}
+
 // RunStats returns the stats a run produced, keyed by display name.
 func RunStats(db *sql.DB, runUUID string) (map[string]float64, map[string]float64, error) {
 	rows, err := db.Query(
@@ -259,4 +269,75 @@ func RunStats(db *sql.DB, runUUID string) (map[string]float64, map[string]float6
 		}
 	}
 	return realized, other, rows.Err()
+}
+
+// LoadRunDetail returns realizedStats, otherStats, activeSets, and warnings for runUUID.
+func LoadRunDetail(db *sql.DB, runUUID string) (RunDetail, error) {
+	detail := RunDetail{
+		RunUUID:       runUUID,
+		RealizedStats: map[string]float64{},
+		OtherStats:    map[string]float64{},
+		ActiveSets:    []string{},
+		Warnings:      []map[string]interface{}{},
+	}
+
+	var exists int
+	if err := db.QueryRow(`SELECT 1 FROM run WHERE uuid = ?`, runUUID).Scan(&exists); err != nil {
+		if err == sql.ErrNoRows {
+			return detail, fmt.Errorf("run %q not found", runUUID)
+		}
+		return detail, fmt.Errorf("looking up run %q: %w", runUUID, err)
+	}
+
+	realized, other, err := RunStats(db, runUUID)
+	if err != nil {
+		return detail, err
+	}
+	detail.RealizedStats = realized
+	detail.OtherStats = other
+
+	setRows, err := db.Query(
+		`SELECT set_name, piece_count FROM run_active_set WHERE run_uuid = ? ORDER BY set_name ASC, piece_count ASC`,
+		runUUID)
+	if err != nil {
+		return detail, fmt.Errorf("reading run_active_set: %w", err)
+	}
+	for setRows.Next() {
+		var name string
+		var pc int
+		if err := setRows.Scan(&name, &pc); err != nil {
+			setRows.Close()
+			return detail, fmt.Errorf("scanning run_active_set: %w", err)
+		}
+		if pc > 0 {
+			detail.ActiveSets = append(detail.ActiveSets, fmt.Sprintf("%s (%d-piece)", name, pc))
+		} else {
+			detail.ActiveSets = append(detail.ActiveSets, name)
+		}
+	}
+	if err := setRows.Err(); err != nil {
+		setRows.Close()
+		return detail, fmt.Errorf("iterating run_active_set: %w", err)
+	}
+	setRows.Close()
+
+	warnRows, err := db.Query(
+		`SELECT COALESCE(kind,''), COALESCE(slot,''), message FROM run_warning WHERE run_uuid = ? ORDER BY position ASC`,
+		runUUID)
+	if err != nil {
+		return detail, fmt.Errorf("reading run_warning: %w", err)
+	}
+	defer warnRows.Close()
+	for warnRows.Next() {
+		var kind, slot, message string
+		if err := warnRows.Scan(&kind, &slot, &message); err != nil {
+			return detail, fmt.Errorf("scanning run_warning: %w", err)
+		}
+		detail.Warnings = append(detail.Warnings, map[string]interface{}{
+			"kind":    kind,
+			"slot":    slot,
+			"message": message,
+		})
+	}
+	return detail, warnRows.Err()
 }

@@ -2,23 +2,17 @@
 # build-mac.sh — Native, fully self-contained macOS build.
 #
 # "Self-contained" means the resulting .app needs NOTHING installed on the
-# machine that runs it — no system GLPK, no Python, no game data, and no
-# network. Everything required (the compiled Python solver, glpsol, glpsol's
-# own dylib dependencies, and catalog.db) is bundled under
+# machine that runs it — no system HiGHS, no Python, no game data, and no
+# network. Everything required (libhighs.dylib and catalog.db) is bundled under
 # bundled/darwin-<arch>/, embedded into the Go binary at compile time (see
 # embed_darwin_arm64.go / embed_darwin_amd64.go), and unpacked at startup —
-# the solver into a version-stamped cache directory (app.go's
+# libhighs.dylib into a version-stamped cache directory (app.go's
 # extractSolver()), catalog.db into the user data directory
 # (catalog_seed.go's ensureCatalogSeeded()).
 #
 # The ETL that produces catalog.db runs from step 1 below. It is DEV-ONLY: it
 # reads DDOBuilderV2's XML here, on this machine, and nothing in the shipped
 # app can invoke it (docs/0.5.0/00_ETL_START_HERE.md constraints 1 and 3).
-#
-# Neither PyInstaller nor a real glpsol binary can be cross-compiled — both
-# only ever produce a binary for the machine actually running this script.
-# To ship for both Intel and Apple Silicon, run this natively on one machine
-# of each architecture and commit the resulting bundled/darwin-<arch>/.
 #
 # Every step below prints what it's doing before it does it, and what it
 # found/produced after — nothing here should run silently.
@@ -28,17 +22,6 @@ cd "$(dirname "${BASH_SOURCE[0]}")"
 
 if [ "$(uname -s)" != "Darwin" ]; then
     echo "error: build-mac.sh must run on macOS (uname -s reported '$(uname -s)')." >&2
-    exit 1
-fi
-
-VENV_PYINSTALLER="$HOME/dev/ddo/venv/bin/pyinstaller"
-if command -v pyinstaller >/dev/null 2>&1; then
-    PYINSTALLER="pyinstaller"
-elif [ -x "$VENV_PYINSTALLER" ]; then
-    PYINSTALLER="$VENV_PYINSTALLER"
-else
-    echo "error: pyinstaller not found on PATH or at ${VENV_PYINSTALLER}." >&2
-    echo "       Install it (pip install pyinstaller) in the venv used to build the solver." >&2
     exit 1
 fi
 
@@ -116,7 +99,8 @@ fi
 # the status of the negation (always 0), not of the command that failed, and
 # the ETL's exit code is load-bearing here (2 == unresolved drift).
 status=0
-"$PYTHON" -m etl --out "${BUNDLE_DIR}/catalog.db" $STRICT_FLAG || status=$?
+rm -f "${BUNDLE_DIR}/catalog.db"
+"$PYTHON" -m etl --out "${BUNDLE_DIR}/catalog.db" $STRICT_FLAG --compress gzip --remove-uncompressed || status=$?
 if [ "$status" -ne 0 ]; then
     if [ "$status" -eq 2 ]; then
         echo "" >&2
@@ -128,75 +112,12 @@ if [ "$status" -ne 0 ]; then
     exit "$status"
 fi
 
-# ── 2. Rebuild the embedded Python solver ───────────────────────────────────
+# ── 2. Stage native libhighs.dylib ──────────────────────────────────────────
 echo ""
-echo "-> Rebuilding Python solver with ${PYINSTALLER}..."
-( cd python && "$PYINSTALLER" --noconfirm solver.spec )
-# --onedir (python/solver.spec): an executable plus an _internal/ tree it
-# cannot start without. Both are staged; app.go's extractSolver recurses.
-if [ ! -x "python/dist/solver/solver" ]; then
-    echo "error: expected PyInstaller output at 'python/dist/solver/solver' — check" \
-         "python/solver.spec (it must have a COLLECT step; --onefile puts the" \
-         "binary at python/dist/solver instead)." >&2
-    exit 1
-fi
-# Wipe the previous solver tree first: PyInstaller's output is authoritative,
-# and a file it no longer produces must not survive into the bundle. Explicitly
-# NOT `rm -rf "${BUNDLE_DIR}"` — glpsol, its dylibs and catalog.db live there
-# too and are staged by other steps.
-rm -rf "${BUNDLE_DIR}/_internal" "${BUNDLE_DIR}/solver"
-cp -R "python/dist/solver/_internal" "${BUNDLE_DIR}/_internal"
-cp "python/dist/solver/solver" "${BUNDLE_DIR}/solver"
-chmod +x "${BUNDLE_DIR}/solver"
-echo "   staged ${BUNDLE_DIR}/solver + _internal/ ($(find "${BUNDLE_DIR}/_internal" -type f | wc -l | tr -d ' ') files)"
+echo "-> Staging native libhighs.dylib..."
+rm -rf "${BUNDLE_DIR}/_internal" "${BUNDLE_DIR}/solver" "${BUNDLE_DIR}/.symlinks.json" \
+       "${BUNDLE_DIR}/glpsol" "${BUNDLE_DIR}"/libglpk*.dylib "${BUNDLE_DIR}"/libgmp*.dylib
 
-# go:embed SILENTLY SKIPS SYMLINKS (`go doc embed`), and PyInstaller's --onedir
-# output contains four: _internal/Python points at the framework's real library,
-# and Python.framework has three more. Embedded, those paths simply vanish, and
-# the extracted solver dies at startup with "Failed to load Python shared
-# library" — which is exactly what happened, unnoticed, from the --onedir switch
-# until the app was first launched.
-#
-# The links are recorded here and recreated at extraction (app.go's
-# recreateSymlinks). A manifest rather than `cp -RL`, which would work and cost
-# 14 MB of duplicated library paid twice — once inside the binary, once in every
-# extracted cache directory.
-echo "-> Recording symlinks for extraction (go:embed cannot carry them)..."
-"$PYTHON" - "$BUNDLE_DIR" <<'PYEOF'
-import json, os, sys
-bundle = sys.argv[1]
-links = {}
-for root, dirs, files in os.walk(bundle):
-    for name in dirs + files:
-        full = os.path.join(root, name)
-        if os.path.islink(full):
-            links[os.path.relpath(full, bundle)] = os.readlink(full)
-with open(os.path.join(bundle, ".symlinks.json"), "w") as f:
-    json.dump(links, f, indent=2, sort_keys=True)
-print(f"   recorded {len(links)} symlink(s)")
-PYEOF
-
-# ── 3. Locate and stage GLPK (glpsol) + its shared-library dependencies ─────
-echo ""
-echo "-> Staging GLPK (glpsol) and its dependencies..."
-GLPSOL_SRC="$(command -v glpsol || true)"
-if [ -z "$GLPSOL_SRC" ]; then
-    echo "error: glpsol not found on PATH. Install GLPK first (install.sh does this)." >&2
-    exit 1
-fi
-echo "   found glpsol at ${GLPSOL_SRC}"
-
-cp "$GLPSOL_SRC" "${BUNDLE_DIR}/glpsol"
-chmod u+w "${BUNDLE_DIR}/glpsol"
-
-# Apple's real tools, by absolute path — NOT `command -v otool` /
-# `install_name_tool`. On a machine with Anaconda (or any other conda
-# install) on PATH ahead of /usr/bin, those names resolve to Anaconda's
-# bundled cctools-port reimplementation instead of Apple's. cctools-port's
-# install_name_tool writes what it itself logs as a "fake signature" — Mach-O
-# output that isn't a real Apple code signature. That's what actually
-# produces "You can't open ... it may be damaged or incomplete": always use
-# the real tools.
 OTOOL="/usr/bin/otool"
 INSTALL_NAME_TOOL="/usr/bin/install_name_tool"
 CODESIGN="/usr/bin/codesign"
@@ -208,50 +129,30 @@ for tool in "$OTOOL" "$INSTALL_NAME_TOOL" "$CODESIGN"; do
     fi
 done
 
-# Every non-system dylib glpsol links against (system libs under /usr/lib and
-# /System are always present on macOS — no need to bundle those).
-deps="$("$OTOOL" -L "$GLPSOL_SRC" | tail -n +2 | awk '{print $1}' | grep -Ev '^(/usr/lib|/System)')"
-for dep in $deps; do
-    depname="$(basename "$dep")"
-    if [ ! -f "${BUNDLE_DIR}/${depname}" ]; then
-        cp "$dep" "${BUNDLE_DIR}/${depname}"
-        chmod u+w "${BUNDLE_DIR}/${depname}"
-        "$INSTALL_NAME_TOOL" -id "@rpath/${depname}" "${BUNDLE_DIR}/${depname}"
-        echo "   staged ${BUNDLE_DIR}/${depname}"
-    fi
-    "$INSTALL_NAME_TOOL" -change "$dep" "@executable_path/${depname}" "${BUNDLE_DIR}/glpsol"
-
-    # One level of transitive deps (e.g. libglpk itself linking libgmp) —
-    # repoint those at the bundled copies too.
-    subdeps="$("$OTOOL" -L "$dep" | tail -n +2 | awk '{print $1}' | grep -Ev '^(/usr/lib|/System)')"
-    for subdep in $subdeps; do
-        subdepname="$(basename "$subdep")"
-        if [ ! -f "${BUNDLE_DIR}/${subdepname}" ]; then
-            cp "$subdep" "${BUNDLE_DIR}/${subdepname}"
-            chmod u+w "${BUNDLE_DIR}/${subdepname}"
-            "$INSTALL_NAME_TOOL" -id "@rpath/${subdepname}" "${BUNDLE_DIR}/${subdepname}"
-            echo "   staged ${BUNDLE_DIR}/${subdepname}"
+HIGHS_SRC="${HIGHS_DYLIB:-}"
+if [ -z "$HIGHS_SRC" ]; then
+    for cand in \
+        "/opt/homebrew/opt/highs/lib/libhighs.dylib" \
+        "/usr/local/opt/highs/lib/libhighs.dylib" \
+        "${BUNDLE_DIR}/libhighs.dylib"
+    do
+        if [ -f "$cand" ]; then
+            HIGHS_SRC="$cand"
+            break
         fi
-        "$INSTALL_NAME_TOOL" -change "$subdep" "@rpath/${subdepname}" "${BUNDLE_DIR}/${depname}"
     done
-done
-"$INSTALL_NAME_TOOL" -add_rpath "@executable_path" "${BUNDLE_DIR}/glpsol" 2>/dev/null || true
-echo "   patched ${BUNDLE_DIR}/glpsol to load its libraries from @executable_path"
-
-# install_name_tool invalidates any existing signature on the files it
-# touches — re-sign them ad-hoc (no paid Apple Developer ID available) so
-# they're at least well-formed, valid Mach-O binaries.
-#
-# Top-level files only. _internal/ is skipped deliberately: PyInstaller already
-# ad-hoc signs everything it collects there, nothing in this script rewrites
-# those binaries, and `codesign` on a plain (non-bundle) directory fails
-# anyway — the error would just be swallowed by the `|| true` below.
-echo "-> Ad-hoc re-signing patched binaries in ${BUNDLE_DIR}..."
-for f in "${BUNDLE_DIR}"/*; do
-    [ -f "$f" ] || continue
-    "$CODESIGN" --force --sign - "$f" >/dev/null 2>&1 || true
-done
-echo "   done."
+fi
+if [ -z "$HIGHS_SRC" ] || [ ! -f "$HIGHS_SRC" ]; then
+    echo "error: libhighs.dylib not found. Install HiGHS (brew install highs) or set HIGHS_DYLIB." >&2
+    exit 1
+fi
+if [ "$HIGHS_SRC" != "${BUNDLE_DIR}/libhighs.dylib" ]; then
+    cp -L "$HIGHS_SRC" "${BUNDLE_DIR}/libhighs.dylib"
+fi
+chmod 755 "${BUNDLE_DIR}/libhighs.dylib"
+"$INSTALL_NAME_TOOL" -id "@rpath/libhighs.dylib" "${BUNDLE_DIR}/libhighs.dylib"
+"$CODESIGN" --force --sign - "${BUNDLE_DIR}/libhighs.dylib" >/dev/null 2>&1
+echo "   staged ${BUNDLE_DIR}/libhighs.dylib"
 
 # ── 4. Build the app ─────────────────────────────────────────────────────────
 # go:embed reads the FILESYSTEM, not git — anything sitting in BUNDLE_DIR right
@@ -267,7 +168,8 @@ echo "   done."
 
 echo ""
 echo "-> Running wails build for ${PLATFORM}..."
-wails build -o DDOGearsetOptimizer
+APP_VERSION="$("$PYTHON" -c "import json; d=json.load(open('wails.json')); print(d.get('info',{}).get('productVersion') or d.get('version','0.6.1'))")"
+wails build -o DDOGearsetOptimizer -ldflags "-X main.AppVersion=${APP_VERSION}"
 BUILT_PATH="build/bin/DDO Gearset Optimizer.app"
 if [ ! -e "$BUILT_PATH" ]; then
     echo "error: expected output not found at '${BUILT_PATH}' — check build/bin/ manually." >&2

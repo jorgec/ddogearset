@@ -1,22 +1,21 @@
 <script lang="ts">
   import { resultStore, configStore, isOptimizing, hydrateConfigFromSlots, showToast,
            troveImportStore, defaultConfig, pickerSlot, alternativesSlotStore,
-           hydratedSlots, hydratedFiligreeBuckets } from '$lib/store';
-  import { GetAvailableItems, GetItemDetails, GetAvailableFiligrees, RecalculateGearset } from '../../../../wailsjs/go/main/App';
+           hydratedSlots, hydratedFiligreeBuckets,
+           isSlotExplicitlyLocked, toggleSlotLock, toggleExcludedItem, isItemExcluded,
+           catalogPacksStore, ownedPacksStore, computeExcludedPacks } from '$lib/store';
+  import { GetAvailableItems, GetItemDetails, RecalculateGearset } from '../../../../wailsjs/go/main/App';
+  import { buildRecalculationRequest } from '$lib/services/recalculate';
   import type { models, main } from '../../../../wailsjs/go/models';
-  import { main as mainModels } from '../../../../wailsjs/go/models';
   import ItemDetail from './ItemDetail.svelte';
   import SlotAlternatives from './SlotAlternatives.svelte';
   import FiligreeEditor from './FiligreeEditor.svelte';
-  import { rarityClass } from '$lib/harness';
+  import { rarityClass, isWeapon2Locked } from '$lib/harness';
 
   let editorTab: 'gear' | 'filigrees' = 'gear';
 
   const baseSlots = ['Helmet', 'Necklace', 'Trinket', 'Cloak', 'Belt', 'Ring_1', 'Ring_2', 'Gloves', 'Boots', 'Bracers', 'Armor', 'Goggles', 'Weapon1', 'Weapon2'];
 
-  // docs/SLOT_ALTERNATIVES_UI_SPEC.md — the slot currently showing the
-  // alternatives drawer, or null when closed. Shared store so the
-  // HarnessBoard can also open it.
   $: alternativesSlot = $alternativesSlotStore;
 
   let selectedSlot: string | null = null;
@@ -24,39 +23,8 @@
   let isFetchingItems = false;
   let searchQuery = "";
   let searchTimeout: any;
-  
-  let editingFiligreeIdx: number | null = null;
-  let editingFiligreeType: "weapon" | "artifact" | null = null;
-  let availableFiligrees: models.XMLFiligree[] = [];
-  let isFetchingFiligrees = false;
-  let filigreeSearchQuery = "";
-  let filigreeSearchTimeout: any;
-  let filigreeSetFilter = "";
-  
-  $: uniqueFiligreeSets = Array.from(new Set(availableFiligrees.map(f => f.SetName))).filter(Boolean).sort();
-  $: filteredFiligrees = availableFiligrees.filter(f => !filigreeSetFilter || f.SetName === filigreeSetFilter);
-  
-  let selectedItemDetails: models.XMLItem | null = null;
-  
-  function isWeapon(item: models.XMLItem) {
-      if (!item.EquipmentSlot || !item.EquipmentSlot.Slots) return false;
-      return item.EquipmentSlot.Slots.includes("Weapon1" as any) || item.EquipmentSlot.Slots.includes("Weapon2" as any) || item.EquipmentSlot.Slots.includes("Weapon" as any);
-  }
 
-  function getArtifactFiligreeCount(item: models.XMLItem) {
-      if (item.MinorArtifact === undefined) return 0;
-      if (item.Name === "Epic Voice of the Master") return 1;
-      if (item.MinLevel >= 33) return 5;
-      if (item.MinLevel >= 31) return 4;
-      if (item.MinLevel >= 30) return 3;
-      return 1;
-  }
-  
-  function getWeaponFiligreeCount(item: models.XMLItem) {
-      if (!isWeapon(item)) return 0;
-      if (item.MinLevel < 20) return 0;
-      return 10; // Sentient weapons can hold up to 10 with max sparks. We'll show 10 slots.
-  }
+  let selectedItemDetails: models.XMLItem | null = null;
   
   $: if (!$resultStore) {
       $resultStore = { success: true, timeTaken: 0, gearSet: {}, realizedStats: {}, activeSets: [], filigrees: {} } as unknown as main.ResultPayload;
@@ -123,7 +91,7 @@
       try {
           const res = await GetAvailableItems(slot, maxLvl, query);
           // Minor artifact enforcement
-          const currentArtifacts = Object.values($resultStore.gearSet).filter(iName => {
+          const currentArtifacts = Object.values($resultStore?.gearSet ?? {}).filter(iName => {
               // we don't have isMinor readily available without fetching details, but assuming we can check if it's already an artifact.
               // For simplicity, we just show all items and enforce on select.
               return false; // To fully enforce, we'd need item details of all equipped.
@@ -148,8 +116,6 @@
   async function handleItemClick(slot: string, itemName: string) {
       selectedSlot = slot;
       availableItems = [];
-      editingFiligreeIdx = null;
-      editingFiligreeType = null;
       try {
           selectedItemDetails = await GetItemDetails(itemName);
       } catch(e) {
@@ -163,7 +129,7 @@
       $configStore.reserved_minor_artifact_slot = baseSlot;
       $configStore.is_dino_artifact = item.Name.toLowerCase().includes('dinosaur');
       
-      for (const [slot, name] of Object.entries($resultStore.gearSet)) {
+      for (const [slot, name] of Object.entries($resultStore?.gearSet ?? {})) {
           if (slot !== selectedSlot && name) {
               try {
                   const details = await GetItemDetails(name as string);
@@ -199,7 +165,10 @@
           await assignMinorArtifact(item);
       }
 
-      $resultStore.gearSet[selectedSlot] = item.Name;
+      if (!$resultStore) {
+          $resultStore = { success: true, timeTaken: 0, gearSet: {} } as any;
+      }
+      const nextGear = { ...($resultStore?.gearSet ?? {}), [selectedSlot]: item.Name };
       $configStore.pre_equipped[selectedSlot] = item.Name;
       // Also clear existing augments for this slot if item changes
       if ($configStore.pre_filled_augments[selectedSlot]) {
@@ -210,7 +179,7 @@
           next.delete(selectedSlot);
           $hydratedSlots = next;
       }
-      $resultStore.gearSet = {...$resultStore.gearSet};
+      $resultStore = { ...$resultStore!, gearSet: nextGear } as any;
       $configStore.pre_equipped = {...$configStore.pre_equipped};
       $configStore.pre_filled_augments = {...$configStore.pre_filled_augments};
       selectedItemDetails = item;
@@ -218,7 +187,11 @@
   }
 
   function clearSlot(slot: string) {
-      delete $resultStore.gearSet[slot];
+      if ($resultStore?.gearSet) {
+          const nextGear = { ...$resultStore.gearSet };
+          delete nextGear[slot];
+          $resultStore = { ...$resultStore, gearSet: nextGear } as any;
+      }
       delete $configStore.pre_equipped[slot];
       if ($configStore.pre_filled_augments[slot]) {
           delete $configStore.pre_filled_augments[slot];
@@ -228,7 +201,6 @@
           next.delete(slot);
           $hydratedSlots = next;
       }
-      $resultStore.gearSet = {...$resultStore.gearSet};
       $configStore.pre_equipped = {...$configStore.pre_equipped};
       $configStore.pre_filled_augments = {...$configStore.pre_filled_augments};
       if (selectedSlot === slot) {
@@ -236,76 +208,13 @@
       }
   }
   
-  async function openFiligreePicker(idx: number, type: "weapon" | "artifact") {
-      editingFiligreeIdx = idx;
-      editingFiligreeType = type;
-      filigreeSearchQuery = "";
-      filigreeSetFilter = "";
-      await fetchFiligrees("");
-  }
-  
-  async function fetchFiligrees(query: string) {
-      isFetchingFiligrees = true;
-      try {
-          availableFiligrees = await GetAvailableFiligrees(query) || [];
-      } catch (e) {
-          console.error(e);
-      } finally {
-          isFetchingFiligrees = false;
-      }
-  }
-  
-  function handleFiligreeSearchInput() {
-      clearTimeout(filigreeSearchTimeout);
-      filigreeSearchTimeout = setTimeout(() => {
-          fetchFiligrees(filigreeSearchQuery);
-      }, 300);
-  }
-  
-  function selectFiligree(idx: number, fil: models.XMLFiligree) {
-      if (!editingFiligreeType) return;
-      if (!$configStore.pre_filled_filigrees[editingFiligreeType]) {
-          $configStore.pre_filled_filigrees[editingFiligreeType] = [];
-      }
-      while ($configStore.pre_filled_filigrees[editingFiligreeType].length <= idx) {
-          $configStore.pre_filled_filigrees[editingFiligreeType].push("");
-      }
-      $configStore.pre_filled_filigrees[editingFiligreeType][idx] = fil.Name;
-      $configStore.pre_filled_filigrees = {...$configStore.pre_filled_filigrees};
-      editingFiligreeIdx = null;
-      editingFiligreeType = null;
-  }
-  
-  function clearFiligree(idx: number, type: "weapon" | "artifact") {
-      if (!$configStore.pre_filled_filigrees[type]) return;
-      $configStore.pre_filled_filigrees[type][idx] = "";
-      $configStore.pre_filled_filigrees = {...$configStore.pre_filled_filigrees};
-  }
-
-  // --- Check Inventory (docs/0.5.0/UI_CHANGES_0_5_0.md §3) -----------------
-  //
-  // Badges every socketed item against the loaded Trove CSV. The comparison is
-  // EXACT and CASE-SENSITIVE on purpose: that is precisely what the solver does
-  // (`name not in owned_names`), and anything looser — trimming, case-folding,
-  // fuzzy matching — would badge an item green that the solver then refuses to
-  // use when "restrict to owned" is on. The button would be lying about the one
-  // thing it exists to tell you.
+  // --- Check Inventory ------------------------------------------------------
+  // Matches owned items case-insensitively to align with Python & Go.
   $: inventoryLoaded = ($troveImportStore.ownedNames?.length ?? 0) > 0;
 
-  $: ownedNameSet = new Set($troveImportStore.ownedNames ?? []);
-  $: ownedItemsMap = new Map(($troveImportStore.items ?? []).map(i => [i.name, i]));
+  $: ownedNameSet = new Set(($troveImportStore.ownedNames ?? []).map(n => n.trim().toLowerCase()));
+  $: ownedItemsMap = new Map(($troveImportStore.items ?? []).map(i => [i.name.trim().toLowerCase(), i]));
 
-  // Badging is LIVE: loading a CSV, solving, or picking an item by hand
-  // re-badges every socket on its own, and unloading the inventory empties the
-  // map so no stale dot survives.
-  //
-  // Keyed by SLOT and derived straight from the stores so the markup can read
-  // it as a value. It used to call an ownershipOf() helper gated on a one-shot
-  // flag the Check Inventory button set, which was wrong twice over: nothing
-  // showed until the button was pressed, and even then the dots only appeared
-  // on the next unrelated re-render (clicking a slot), because Svelte tracks
-  // the identifiers an expression mentions — not what the callee reads, so the
-  // Trove store was never a dependency of the badge.
   $: ownership = buildOwnership(baseSlots, $resultStore?.gearSet, ownedNameSet, inventoryLoaded);
 
   function buildOwnership(
@@ -319,18 +228,17 @@
       for (const slot of slots) {
           const name = gearSet?.[slot];
           if (!name) continue;
-          map.set(slot, owned.has(name) ? 'owned' : 'missing');
+          map.set(slot, owned.has(name.trim().toLowerCase()) ? 'owned' : 'missing');
       }
       return map;
   }
 
-  // The button no longer switches badging on — it just reports the tally.
   function checkInventory() {
       if (!inventoryLoaded) return;
       const equipped = baseSlots
           .map((slot) => $resultStore?.gearSet?.[slot])
           .filter((n): n is string => !!n);
-      const owned = equipped.filter((n) => ownedNameSet.has(n)).length;
+      const owned = equipped.filter((n) => ownedNameSet.has(n.trim().toLowerCase())).length;
       showToast(
           `${owned} of ${equipped.length} equipped item(s) are in ${$troveImportStore.fileName || 'your inventory'}.`,
           owned === equipped.length ? 'success' : 'info'
@@ -365,7 +273,9 @@
   }
 
   function resetToNewBuild() {
-      $configStore = defaultConfig();
+      const nextCfg = defaultConfig();
+      nextCfg.excluded_packs = computeExcludedPacks($catalogPacksStore, $ownedPacksStore);
+      $configStore = nextCfg;
       $resultStore = null as unknown as main.ResultPayload;
       $hydratedSlots = new Set();
       $hydratedFiligreeBuckets = new Set();
@@ -392,22 +302,6 @@
       selectedItemDetails = null;
       selectedSlot = null;
       availableItems = [];
-  }
-
-  // The one place a full configuration is narrowed to what a recalculation
-  // may see. Mirrors Go's RecalculationRequestFrom and Summary.svelte's
-  // recalculationRequest; kept to one function here for the same reason it is
-  // one function there.
-  function recalculationRequest(config: main.OptimizationPayload): main.RecalculationRequest {
-      return mainModels.RecalculationRequest.createFrom({
-          gearset_name: config.gearset_name,
-          max_level: config.max_level,
-          build_type: config.build_type,
-          stat_priorities: config.stat_priorities,
-          pre_equipped: config.pre_equipped,
-          pre_filled_augments: config.pre_filled_augments,
-          pre_filled_filigrees: config.pre_filled_filigrees,
-      });
   }
 
   async function calculateGearSet() {
@@ -439,11 +333,7 @@
               }
               $hydratedFiligreeBuckets = nextBuckets;
           }
-          // A recalculation takes a NARROWED request, not the whole config:
-          // RecalculationRequest has nowhere to put a search restriction
-          // (armor_restriction, weapon_style, ...), so none can reach an
-          // evaluation of gear the user already has (0.5.1 Phase 4/5).
-          const res = await RecalculateGearset(recalculationRequest($configStore));
+          const res = await RecalculateGearset(buildRecalculationRequest($configStore));
           if (res && res.success) {
               $resultStore = res;
               showToast('Stats recalculated.', 'success');
@@ -474,18 +364,7 @@
       selectedItemDetails = null;
   }
 
-  // Mirrors Go's isWeapon2Locked / python/solver.py resolve_weapon_lists
-  // w2_list == ['none'] branches.
-  $: weapon2Locked = (() => {
-      const ws = $configStore.weapon_style;
-      if (ws === 'Two Handed Fighting' || ws === 'Bow') return true;
-      if (ws === 'Single Weapon Fighting') {
-          if ($configStore.swashbuckling) return false;
-          const os = $configStore.offhand_style ?? '';
-          return os === '' || os === 'None' || os === 'Empty';
-      }
-      return false;
-  })();
+  $: weapon2Locked = isWeapon2Locked($configStore);
 
   const SLOT_ICON: Record<string, string> = {
       Helmet: 'M4 13a8 8 0 0116 0v4H4z',
@@ -544,7 +423,7 @@
         <button
           on:click={clearAll}
           disabled={$isOptimizing}
-          class="px-2 py-1 text-[11px] rounded text-steel hover:text-blood hover:bg-carved transition-colors border border-transparent hover:border-carved disabled:opacity-50"
+          class="px-2 py-1 text-[11px] rounded text-steel hover:text-crimson hover:bg-carved transition-colors border border-transparent hover:border-carved disabled:opacity-50"
           title="Clear every socket — your priorities and settings are kept"
         >Clear</button>
         <button
@@ -594,8 +473,8 @@
               on:click={() => handleItemClick(slot, itemName)}
               title={itemName}
             >{itemName}</button>
-            {#if owned === 'owned' && ownedItemsMap.has(itemName)}
-              {@const troveInfo = ownedItemsMap.get(itemName)}
+            {#if owned === 'owned' && ownedItemsMap.has(itemName.trim().toLowerCase())}
+              {@const troveInfo = ownedItemsMap.get(itemName.trim().toLowerCase())}
               {#if troveInfo?.character || troveInfo?.location}
                 <div class="mt-0.5 text-[10px] text-steel/60 truncate" title={troveInfo.character ? `${troveInfo.character} (${troveInfo.location})` : troveInfo.location}>
                   {troveInfo.character ? `${troveInfo.character} (${troveInfo.location})` : troveInfo.location}
@@ -610,23 +489,62 @@
           {/if}
         </div>
 
-        <!-- actions: quiet until the socket is hovered/focused -->
-        <div class="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity shrink-0">
-          <button on:click={() => $alternativesSlotStore = slot}
-                  disabled={slot === 'Weapon2' && weapon2Locked}
-                  class="p-1 rounded text-steel hover:text-gold hover:bg-carved transition-colors disabled:opacity-30 disabled:cursor-not-allowed"
-                  title={slot === 'Weapon2' && weapon2Locked ? 'Weapon2 is locked by the current weapon style' : 'Find alternatives for this slot'}>
-            <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
-                 stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/></svg>
-          </button>
+        <!-- actions: lock/unlock, alternatives, exclude, clear -->
+        <div class="flex items-center gap-0.5 shrink-0">
           {#if itemName}
-            <button on:click={() => clearSlot(slot)}
-                    class="p-1 rounded text-steel hover:text-blood hover:bg-carved transition-colors"
-                    title="Clear this socket">
-              <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
-                   stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+            {@const pinnedLocked = isSlotExplicitlyLocked(slot, $configStore.pre_equipped, $hydratedSlots, $resultStore?.gearSet)}
+            <button
+              type="button"
+              on:click={() => toggleSlotLock(slot, itemName)}
+              class="p-1 rounded transition-colors
+                     {pinnedLocked
+                       ? 'text-gold hover:bg-carved'
+                       : 'text-steel/60 opacity-0 group-hover:opacity-100 focus-within:opacity-100 hover:text-gold hover:bg-carved'}"
+              title={pinnedLocked ? 'Locked for next solve — click to unlock' : 'Suggested — click to lock into next solve'}
+              aria-label={pinnedLocked ? `Unlock ${slot}` : `Lock ${slot}`}
+            >
+              {#if pinnedLocked}
+                <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                     stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+              {:else}
+                <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                     stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/></svg>
+              {/if}
             </button>
           {/if}
+          <div class="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
+            <button on:click={() => $alternativesSlotStore = slot}
+                    disabled={slot === 'Weapon2' && weapon2Locked}
+                    class="p-1 rounded text-steel hover:text-gold hover:bg-carved transition-colors disabled:opacity-30 disabled:cursor-not-allowed"
+                    title={slot === 'Weapon2' && weapon2Locked ? 'Weapon2 is locked by the current weapon style' : 'Find alternatives for this slot'}>
+              <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                   stroke-linecap="round" stroke-linejoin="round"><path d="m16 3 4 4-4 4"/><path d="M20 7H4"/><path d="m8 21-4-4 4-4"/><path d="M4 17h16"/></svg>
+            </button>
+            {#if itemName}
+              {@const excluded = isItemExcluded($configStore.excluded_items, itemName)}
+              <button
+                type="button"
+                on:click={() => {
+                  const nowExcluded = toggleExcludedItem(itemName);
+                  if (nowExcluded && $hydratedSlots.has(slot)) {
+                    clearSlot(slot);
+                  }
+                }}
+                class="p-1 rounded transition-colors {excluded ? 'text-crimson bg-carved/60' : 'text-steel hover:text-crimson hover:bg-carved'}"
+                title={excluded ? 'Excluded from future solves — click to allow again' : 'Exclude this item from future solves'}
+                aria-label="Exclude {itemName}"
+              >
+                <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                     stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="m4.9 4.9 14.2 14.2"/></svg>
+              </button>
+              <button on:click={() => clearSlot(slot)}
+                      class="p-1 rounded text-steel hover:text-crimson hover:bg-carved transition-colors"
+                      title="Clear this socket">
+                <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                     stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+              </button>
+            {/if}
+          </div>
         </div>
       </div>
     {/each}
@@ -663,7 +581,9 @@
           <ItemDetail
               itemName={selectedItemDetails.Name}
               slot={selectedSlot}
-              slotDetail={selectedSlot ? ($resultStore?.slots?.[selectedSlot] ?? null) : null}
+              slotDetail={selectedSlot && $resultStore?.slots?.[selectedSlot]?.item?.name === selectedItemDetails?.Name
+                ? $resultStore.slots[selectedSlot]
+                : null}
               mode="edit"
               on:minorArtifactToggle={(e) => handleMinorArtifactToggle(e.detail.checked)}
           />

@@ -1,7 +1,6 @@
 <script lang="ts">
-  // docs/DASHBOARD_REDESIGN_SPEC.md — the single-page dashboard that replaces
-  // the old six-tab layout. Zone widths (25% / 45% / 30%) come straight from
-  // the design spec's §5 table.
+  // Single-page dashboard: Left 25% Gear Sockets, Centre 45% (Configure /
+  // Summary / Harness / Checklist), Right 30% (Console / Owned Items / Search).
   import { onMount, onDestroy } from 'svelte';
   import JobConfigurationForm from '$lib/components/domain/JobConfigurationForm.svelte';
   import GearsetEditor from '$lib/components/domain/GearsetEditor.svelte';
@@ -11,23 +10,66 @@
   import ItemSearch from '$lib/components/domain/ItemSearch.svelte';
   import OwnedItems from '$lib/components/domain/OwnedItems.svelte';
   import StatusConsole from '$lib/components/domain/StatusConsole.svelte';
+  import CatalogManagerModal from '$lib/components/domain/CatalogManagerModal.svelte';
   import Toast from '$lib/components/domain/Toast.svelte';
-  import { ParseMetadata, GetAppVersion, GetDatasetVersion } from '../wailsjs/go/main/App';
-  import { OnFileDrop, OnFileDropOff } from '../wailsjs/runtime/runtime';
-  import { importTroveFromPath, isCsvPath } from '$lib/services/troveImport';
-  import { isParsing, isOptimizing, rightPanel, drawerOpen, showToast, type RightPanel } from '$lib/store';
+  import {
+    ParseMetadata,
+    GetAppVersion,
+    GetDatasetVersion,
+    GetCatalogPacks,
+    GetCatalogRaids,
+    GetAccountOwnedPacks,
+  } from '../wailsjs/go/main/App';
+  import { EventsOn, OnFileDrop, OnFileDropOff } from '../wailsjs/runtime/runtime';
+  import { clearItemCatalogCache } from '$lib/services/itemCatalog';
+  import { importTroveFromPath, isCsvPath, hydratePersistedTrove } from '$lib/services/troveImport';
+  import { isDDOBuildPath } from '$lib/data/ecosystem';
+  import {
+    isParsing,
+    isOptimizing,
+    rightPanel,
+    drawerOpen,
+    showToast,
+    catalogPacksStore,
+    catalogRaidsStore,
+    ownedPacksStore,
+    configStore,
+    computeExcludedPacks,
+    pendingDDOBuildPath,
+    type RightPanel,
+  } from '$lib/store';
   import logoUrl from './assets/images/logo.jpg';
 
   let buildVersion = '';
   let datasetVersion = '';
+  let catalogModalOpen = false;
+  let unsubscribeCatalog: (() => void) | null = null;
 
-  // §4.1 "The Belt" — icons accompany the text on every stud.
+  async function refreshCatalogMetadata() {
+    try {
+      const [ver, packs, raids, prefs] = await Promise.all([
+        GetDatasetVersion().catch(() => ''),
+        GetCatalogPacks().catch(() => []),
+        GetCatalogRaids().catch(() => []),
+        GetAccountOwnedPacks().catch(() => null),
+      ]);
+      if (ver) datasetVersion = ver;
+      if (Array.isArray(packs)) $catalogPacksStore = packs;
+      if (Array.isArray(raids)) $catalogRaidsStore = raids;
+      if (prefs) {
+        $ownedPacksStore = prefs;
+        if (($configStore.excluded_packs?.length ?? 0) === 0) {
+          $configStore.excluded_packs = computeExcludedPacks($catalogPacksStore, prefs);
+        }
+      }
+    } catch {
+      // Non-blocking on initial mount.
+    }
+  }
+
   const RIGHT_PANELS: { id: RightPanel; label: string; icon: string }[] = [
-    // terminal
     { id: 'console', label: 'Console', icon: 'M4 17l6-6-6-6M12 19h8' },
-    // archive / chest
     { id: 'ownedItems', label: 'Owned Items', icon: 'M3 8h18v11a1 1 0 01-1 1H4a1 1 0 01-1-1V8zM2 4h20v4H2zM10 12h4' },
-    // magnifier
     { id: 'itemSearch', label: 'Search', icon: 'M11 19a8 8 0 100-16 8 8 0 000 16zM21 21l-4.35-4.35' },
   ];
 
@@ -41,39 +83,65 @@
       $isParsing = false;
     }
     GetAppVersion().then(v => buildVersion = v).catch(() => {});
-    GetDatasetVersion().then(v => datasetVersion = v).catch(() => {});
+    void refreshCatalogMetadata();
+    void hydratePersistedTrove();
+    unsubscribeCatalog = EventsOn('catalog:updated', async () => {
+      clearItemCatalogCache();
+      await refreshCatalogMetadata();
+      await hydratePersistedTrove();
+      showToast('Catalog updated and caches refreshed.', 'info');
+    });
   });
 
-  // ONE registration for the whole app, on purpose: Wails' OnFileDrop keeps a
-  // single global callback and silently ignores every later call
-  // (`if (flags.registered) return;` in its draganddrop.js), so a per-panel
-  // registration would mean whichever panel mounted first wins and the others
-  // never fire.
-  //
-  // useDropTarget: true makes Wails hit-test the drop point itself and only
-  // call back when it landed on an element whose computed
-  // `--wails-drop-target` is `drop`. Custom properties inherit, so marking a
-  // container marks everything inside it. Wails also toggles the
-  // `wails-drop-target-active` class on those containers while a drag hovers
-  // them, which is what the dashed highlight in style.css hangs off.
+  // ONE global Wails OnFileDrop registration for the whole app.
   onMount(() => {
     OnFileDrop((_x, _y, paths) => {
+      const ddoBuild = (paths ?? []).find(isDDOBuildPath);
+      if (ddoBuild) {
+        $pendingDDOBuildPath = ddoBuild;
+        setCentreView('summary');
+        return;
+      }
       const csv = (paths ?? []).find(isCsvPath);
       if (!csv) {
-        showToast('That is not a CSV — drop a Trove inventory export (.csv).', 'error');
+        showToast('Drop a Trove inventory export (.csv) or a DDOBuilder file (.DDOBuild).', 'error');
         return;
       }
       importTroveFromPath(csv);
     }, true);
   });
 
-  onDestroy(() => OnFileDropOff());
+  onDestroy(() => {
+    OnFileDropOff();
+    if (unsubscribeCatalog) {
+      unsubscribeCatalog();
+      unsubscribeCatalog = null;
+    }
+  });
 
   $: busy = $isParsing || $isOptimizing;
 
-  // Centre-column view toggle: summary (the Vellum Scroll), harness board, or gear checklist.
-  let centreView: 'summary' | 'harness' | 'checklist' = 'summary';
+  type CentreView = 'configure' | 'summary' | 'harness' | 'checklist';
+  let centreView: CentreView = $drawerOpen ? 'configure' : 'summary';
+  let lastDrawerOpen = $drawerOpen;
 
+  // Keep external updates to $drawerOpen (e.g. closing after Optimize Gear)
+  // synchronized with the Configure / Summary centre tabs.
+  $: if ($drawerOpen !== lastDrawerOpen) {
+    lastDrawerOpen = $drawerOpen;
+    if ($drawerOpen) {
+      centreView = 'configure';
+    } else if (centreView === 'configure') {
+      centreView = 'summary';
+    }
+  }
+
+  function setCentreView(view: CentreView) {
+    centreView = view;
+    const nextOpen = view === 'configure';
+    lastDrawerOpen = nextOpen;
+    $drawerOpen = nextOpen;
+  }
 </script>
 
 <main class="h-screen flex flex-col overflow-hidden">
@@ -84,12 +152,25 @@
       <div class="min-w-0">
         <h1 class="panel-title text-lg md:text-xl truncate">DDO Gear Optimizer</h1>
         {#if buildVersion || datasetVersion}
-          <p class="text-[12px] text-muted truncate leading-tight text-white">
-            {#if buildVersion}Build: {buildVersion}{/if}{#if buildVersion && datasetVersion} | {/if}{#if datasetVersion}Dataset {datasetVersion}{/if}
+          <p class="text-[12px] text-muted truncate leading-tight text-white flex items-center gap-1.5">
+            {#if buildVersion}<span>Build: {buildVersion}</span>{/if}{#if buildVersion && datasetVersion}<span class="text-steel/60">|</span>{/if}{#if datasetVersion}
+              <button
+                type="button"
+                on:click={() => (catalogModalOpen = true)}
+                class="underline decoration-dotted decoration-gold/60 underline-offset-2 text-vellum hover:text-gold transition-colors"
+                title="Manage catalog updates &amp; local DDOBuilderV2 override"
+              >Dataset {datasetVersion}</button>
+            {:else}
+              <button
+                type="button"
+                on:click={() => (catalogModalOpen = true)}
+                class="underline decoration-dotted decoration-gold/60 underline-offset-2 text-steel hover:text-gold transition-colors"
+                title="Manage catalog updates &amp; local DDOBuilderV2 override"
+              >Manage Catalog</button>
+            {/if}
           </p>
         {/if}
       </div>
-      <!-- §4.1 — the "System Ready" dot is a glowing crystal. -->
       <span class="flex items-center gap-2 shrink-0 ml-2" title={busy ? 'Working…' : 'System ready'}>
         <span class="crystal {busy ? 'crystal-busy' : 'crystal-ready'}"></span>
         <span class="text-[11px] uppercase tracking-widest {busy ? 'text-gold' : 'text-vitality'} hidden sm:inline">
@@ -119,94 +200,72 @@
   </header>
 
   <!-- ==================== Dashboard ==================== -->
-  <!-- One grid owns the whole body, because the configuration drawer is no
-       longer a full-width strip under everything: it occupies the columns
-       1-2 region only, while the console column runs the FULL height beside
-       it (row-span-2) and is unaffected by the drawer opening.
-
-       Columns: 5fr / 9fr / 6fr == the design spec's 25% / 45% / 30%.
-       Rows swap which band gets the free space:
-         closed -> sockets+vellum take it, drawer is just its title bar
-         open   -> the drawer takes it, sockets+vellum collapse to header
-                   strips (still visible as context, per the mockup)
-       Row placement is lg-only; below that everything stacks in DOM order. -->
+  <!-- Full-height 3-column layout (25% / 45% / 30%): Gear Sockets stays full
+       height on the left while Configuration lives in the centre tab strip
+       alongside Summary, Harness, and Checklist. -->
   <div
     class="flex-1 min-h-0 grid grid-cols-1 gap-3 p-3 overflow-y-auto lg:overflow-hidden
-           lg:grid-cols-[5fr_9fr_6fr]
-           {$drawerOpen
-             ? 'lg:grid-rows-[minmax(0,6.5rem)_minmax(0,1fr)]'
-             : 'lg:grid-rows-[minmax(0,1fr)_auto]'}"
+           lg:grid-cols-[5fr_9fr_6fr] lg:grid-rows-[minmax(0,1fr)]"
   >
-    <!-- Left 25% — Gear Sockets (§4.2) -->
+    <!-- Left 25% — Gear Sockets -->
     <section class="min-h-0 lg:col-start-1 lg:row-start-1 lg:overflow-hidden" aria-label="Gear sockets">
       <GearsetEditor />
     </section>
 
-    <!-- Center 45% — The Vellum Scroll / Harness Board -->
+    <!-- Center 45% — Configure / Summary / Harness / Checklist -->
     <section class="min-h-0 lg:col-start-2 lg:row-start-1 lg:overflow-hidden flex flex-col" aria-label="Centre panel">
       <div class="flex items-center gap-1 px-2 pb-1 shrink-0">
         <button
           type="button"
-          on:click={() => (centreView = 'summary')}
+          on:click={() => setCentreView('configure')}
+          class="belt-stud px-2.5 py-1 text-xs {centreView === 'configure' ? 'belt-stud-active' : ''}"
+        >Configure</button>
+        <button
+          type="button"
+          on:click={() => setCentreView('summary')}
           class="belt-stud px-2.5 py-1 text-xs {centreView === 'summary' ? 'belt-stud-active' : ''}"
         >Summary</button>
         <button
           type="button"
-          on:click={() => (centreView = 'harness')}
+          on:click={() => setCentreView('harness')}
           class="belt-stud px-2.5 py-1 text-xs {centreView === 'harness' ? 'belt-stud-active' : ''}"
         >Harness</button>
         <button
           type="button"
-          on:click={() => (centreView = 'checklist')}
+          on:click={() => setCentreView('checklist')}
           class="belt-stud px-2.5 py-1 text-xs {centreView === 'checklist' ? 'belt-stud-active' : ''}"
         >Checklist</button>
+      </div>
+      <div class:hidden={centreView !== 'configure'} class="flex-1 min-h-0 overflow-hidden">
+        <div class="panel h-full overflow-y-auto p-3">
+          <JobConfigurationForm />
+        </div>
       </div>
       <div class:hidden={centreView !== 'summary'} class="flex-1 min-h-0 overflow-hidden">
         <Summary />
       </div>
       <div class:hidden={centreView !== 'harness'} class="flex-1 min-h-0 overflow-hidden">
-        <HarnessBoard onSwitchToSummary={() => (centreView = 'summary')} />
+        <HarnessBoard onSwitchToSummary={() => setCentreView('summary')} />
       </div>
       <div class:hidden={centreView !== 'checklist'} class="flex-1 min-h-0 overflow-hidden">
         <GearChecklist />
       </div>
     </section>
 
-    <!-- Right 30% — Console & Trove (§4.4). Spans both rows: full height in
-         either drawer state. All three readouts stay mounted; only visibility
-         toggles, so switching never drops scroll position, an in-flight
-         search, or a loaded CSV. -->
-    <section class="min-h-0 lg:col-start-3 lg:row-start-1 lg:row-span-2 lg:overflow-hidden" aria-label="Readouts">
-      <div class:hidden={$rightPanel !== 'console'} class="h-full"><StatusConsole /></div>
+    <!-- Right 30% — Console / Owned Items / Search -->
+    <section class="min-h-0 lg:col-start-3 lg:row-start-1 lg:overflow-hidden" aria-label="Readouts">
+      <div class:hidden={$rightPanel !== 'console'} class="h-full"><StatusConsole visible={$rightPanel === 'console'} /></div>
       <div class:hidden={$rightPanel !== 'ownedItems'} class="h-full"><OwnedItems /></div>
       <div class:hidden={$rightPanel !== 'itemSearch'} class="h-full"><ItemSearch /></div>
     </section>
-
-    <!-- Configuration & Auto-Solver (§5) — spans columns 1-2 only. -->
-    <div class="min-h-0 lg:col-start-1 lg:col-span-2 lg:row-start-2 panel flex flex-col">
-      <div class="flex items-center gap-1 px-3 shrink-0">
-        <button
-          type="button"
-          on:click={() => ($drawerOpen = !$drawerOpen)}
-          aria-expanded={$drawerOpen}
-          class="flex items-center gap-2 py-2 pr-4 text-xs panel-title hover:text-vellum transition-colors"
-        >
-          <svg class="h-3 w-3 transition-transform duration-200 {$drawerOpen ? '' : '-rotate-90'}"
-               viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-            <path d="M12 16L6 9h12z" />
-          </svg>
-          Configuration &amp; Auto-Solver
-        </button>
-      </div>
-
-      {#if $drawerOpen}
-        <div class="flex-1 min-h-0 overflow-y-auto border-t border-carved p-3">
-          <JobConfigurationForm />
-        </div>
-      {/if}
-    </div>
   </div>
 </main>
+
+<CatalogManagerModal
+  bind:open={catalogModalOpen}
+  on:close={() => (catalogModalOpen = false)}
+  on:updated={() => void refreshCatalogMetadata()}
+/>
 
 <Toast />
 

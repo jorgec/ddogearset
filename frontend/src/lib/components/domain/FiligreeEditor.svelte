@@ -135,7 +135,7 @@
                             <div class="flex justify-between items-center text-sm font-medium">
                                 <span>Slot {idx + 1}</span>
                                 {#if display?.locked}
-                                    <button class="text-xs text-destructive hover:underline" on:click={() => clearFiligree(idx, "artifact")}>Unlock</button>
+                                    <button class="text-xs text-crimson hover:underline" on:click={() => clearFiligree(idx, "artifact")}>Unlock</button>
                                 {/if}
                             </div>
                             
@@ -202,7 +202,7 @@
                             <div class="flex justify-between items-center text-sm font-medium">
                                 <span>Slot {idx + 1}</span>
                                 {#if display?.locked}
-                                    <button class="text-xs text-destructive hover:underline" on:click={() => clearFiligree(idx, "weapon")}>Unlock</button>
+                                    <button class="text-xs text-crimson hover:underline" on:click={() => clearFiligree(idx, "weapon")}>Unlock</button>
                                 {/if}
                             </div>
                             

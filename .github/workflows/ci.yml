@@ -1,0 +1,73 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  go-internal:
+    name: Go Internal Packages (-race)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.25"
+      - run: go vet ./internal/...
+      - run: go test -count=1 -race ./internal/...
+
+  python-engine:
+    name: Python Solver & Oracle Gate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: sudo apt-get update && sudo apt-get install -y glpk-utils
+      - run: pip install -r python/requirements.txt pytest
+      - run: pytest python/tests -q
+      - run: |
+          python -c "import gzip, shutil; shutil.copyfileobj(gzip.open('bundled/darwin-arm64/catalog.db.gz', 'rb'), open('/tmp/catalog.db', 'wb'))"
+          python scripts/parser_snapshot.py verify-catalog /tmp/catalog.db
+
+  frontend:
+    name: Frontend Tests, Typecheck & Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - working-directory: frontend
+        run: npm ci
+      - working-directory: frontend
+        run: npm test
+      - working-directory: frontend
+        run: npm run check
+      - working-directory: frontend
+        run: npm run build
+
+  macos-full:
+    name: macOS Full Integration (-race)
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.25"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - working-directory: frontend
+        run: npm ci && npm run build
+      - run: go vet ./...
+      - run: go test -count=1 -race ./...

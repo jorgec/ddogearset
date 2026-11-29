@@ -109761,6 +109761,13 @@
       "kind": "item",
       "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
     },
+    "cb4b6a39-f94e-536e-8603-dfcb4a351c53": {
+      "aka": [],
+      "canonical": "SpellPower\u001f",
+      "first_seen": "2026-11-27T00:00:00Z",
+      "kind": "stat",
+      "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
+    },
     "cb4beecc-b9e7-5d94-87b8-1e2e4e2def56": {
       "aka": [],
       "canonical": "Bloody Hooked Blade",
@@ -138132,5 +138139,6 @@
       "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
     }
   },
+  "lineage_id": "d67a2183-c178-5acc-be36-ed52c6bde61a",
   "version": 1
 }

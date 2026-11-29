@@ -13,6 +13,7 @@ export const TIERS: Tier[] = [1, 2, 3, 4, 5];
 export interface StatChip {
     stat: string;
     cap?: number;
+    min_floor?: number;
 }
 
 export type Lanes = Record<Tier, StatChip[]>;
@@ -103,6 +104,7 @@ export function serializePriorities(lanes: Lanes): main.StatPriorityEntry[] {
                 stat: chip.stat,
                 tier,
                 ...(chip.cap ? { cap: chip.cap } : {}),
+                ...(chip.min_floor && chip.min_floor > 0 ? { min_floor: chip.min_floor } : {}),
             } as main.StatPriorityEntry);
         }
     }
@@ -119,7 +121,11 @@ export function hydrateLanes(entries: main.StatPriorityEntry[] | undefined | nul
         if (!e || !e.stat) continue;
         const tier = (e.tier && e.tier >= 1 && e.tier <= 5 ? e.tier : 1) as Tier;
         if (findTier(lanes, e.stat)) continue; // INV-1, defensively
-        lanes[tier].push({ stat: e.stat, ...(e.cap ? { cap: e.cap } : {}) });
+        lanes[tier].push({
+            stat: e.stat,
+            ...(e.cap ? { cap: e.cap } : {}),
+            ...(e.min_floor && e.min_floor > 0 ? { min_floor: e.min_floor } : {}),
+        });
     }
     return lanes;
 }
@@ -163,3 +169,36 @@ export function migrateLegacyCasterFields(
 
     return { priorities: serializePriorities(lanes), migrated };
 }
+
+export function moveStatWithinTier(
+    lanes: Lanes,
+    tier: Tier,
+    stat: string,
+    delta: -1 | 1
+): Lanes {
+    const next = cloneLanes(lanes);
+    const list = next[tier];
+    const idx = list.findIndex((c) => c.stat === stat);
+    if (idx < 0) return next;
+    const targetIdx = idx + delta;
+    if (targetIdx < 0 || targetIdx >= list.length) return next;
+    const [chip] = list.splice(idx, 1);
+    list.splice(targetIdx, 0, chip);
+    return next;
+}
+
+export function moveStatToTier(
+    lanes: Lanes,
+    fromTier: Tier,
+    stat: string,
+    toTier: Tier
+): Lanes {
+    if (fromTier === toTier) return cloneLanes(lanes);
+    const next = cloneLanes(lanes);
+    const idx = next[fromTier].findIndex((c) => c.stat === stat);
+    if (idx < 0) return next;
+    const [chip] = next[fromTier].splice(idx, 1);
+    next[toTier].push(chip);
+    return next;
+}
+

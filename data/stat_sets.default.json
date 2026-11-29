@@ -21,7 +21,7 @@
       "name": "Melee (Weapon-Focused)",
       "buildTypes": ["Melee", "Tank"],
       "description": "Melee Physical plus weapon base damage and crit profile as explicit priorities.",
-      "notes": "Weapon-property stats only affect Weapon1 — see docs/PHASE10_PLAN.md §15.4.",
+      "notes": "Weapon-property stats only affect Weapon 1.",
       "priorities": [
         { "stat": "melee power", "tier": 1 },
         { "stat": "doublestrike", "tier": 1 },

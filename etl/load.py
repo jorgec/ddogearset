@@ -40,7 +40,8 @@ CREATE TABLE catalog_meta (
     min_app_version         TEXT    NOT NULL,
     content_hash            TEXT    NOT NULL,
     identity_registry_hash  TEXT    NOT NULL,
-    ddobuilder_version      TEXT    NOT NULL DEFAULT ''
+    ddobuilder_version      TEXT    NOT NULL DEFAULT '',
+    registry_lineage_id     TEXT    NOT NULL DEFAULT ''
 );
 
 CREATE TABLE source (
@@ -235,7 +236,7 @@ TABLES = [
         "uuid", "raw_type", "raw_target", "match_text", "is_skill",
         "is_hireling", "is_save", "is_weapon_base"]),
     ("effect", "effects", [
-        "uuid", "source_uuid", "ordinal", "bonus_type", "value", "is_proc"]),
+        "uuid", "source_uuid", "ordinal", "bonus_type", "value", "is_rare", "is_proc"]),
     ("effect_target", "effect_targets", ["effect_uuid", "position", "stat_uuid"]),
     ("quest", "quests", ["uuid", "name", "adventure_pack", "is_raid"]),
 ]
@@ -280,14 +281,14 @@ def _insert_many(conn: sqlite3.Connection, table: str, rows: list, columns: list
     col_list = ", ".join(columns)
     conn.executemany(
         f"INSERT INTO {table} ({col_list}) VALUES ({placeholders})",
-        [tuple(row.get(c) for c in columns) for row in rows],
+        [tuple(row.get(c, False if c == "is_rare" else None) for c in columns) for row in rows],
     )
 
 
 def build_catalog(result: TransformResult, out_path: Path, *, registry_path: Path,
                   ddobuilder_commit: str, etl_version: str, source_file_count: int,
                   min_app_version: str, catalog_version: int, built_at: str,
-                  ddobuilder_version: str = '') -> None:
+                  ddobuilder_version: str = '', registry_lineage_id: str = '') -> None:
     """Writes `result` to `out_path`. Raises if `result.validation_errors` is
     non-empty — Load refuses to write a catalog Transform itself flagged as
     broken, regardless of --strict (that flag governs identity DRIFT, a
@@ -324,12 +325,12 @@ def build_catalog(result: TransformResult, out_path: Path, *, registry_path: Pat
                 "INSERT INTO catalog_meta (id, schema_version, catalog_version, "
                 "built_at, ddobuilder_commit, etl_version, source_file_count, "
                 "min_app_version, content_hash, identity_registry_hash, "
-                "ddobuilder_version) "
-                "VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "ddobuilder_version, registry_lineage_id) "
+                "VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (SCHEMA_VERSION, catalog_version, built_at, ddobuilder_commit,
                  etl_version, source_file_count, min_app_version,
                  _content_hash(result), _registry_hash(registry_path),
-                 ddobuilder_version),
+                 ddobuilder_version, registry_lineage_id),
             )
             conn.commit()
             conn.execute("PRAGMA journal_mode = DELETE")

@@ -10,6 +10,7 @@ import (
 
 	"goGearset/internal/appdb"
 	"goGearset/internal/catalog"
+	"goGearset/internal/rules"
 )
 
 // appDBFileName sits beside catalog.db in the user data directory. Two files,
@@ -301,20 +302,11 @@ func (a *App) ImportLegacyGearsets() ([]appdb.ImportOutcome, error) {
 	// Opened for the duration of the import rather than held: resolving names
 	// is the only thing an import needs the catalog for, and it is read-only
 	// and immutable, so there is nothing to keep warm.
-	path := a.catalogDBPath
-	if path == "" {
-		path = catalogPath()
-	}
-	catalogDB, err := catalog.Open(path)
-	if err != nil {
-		return nil, fmt.Errorf("cannot resolve item names without the catalog: %w", err)
-	}
-	defer catalogDB.Close()
-
-	resolver, err := appdb.NewSQLCatalog(catalogDB)
+	resolver, closeCatalog, err := a.nameResolver()
 	if err != nil {
 		return nil, err
 	}
+	defer closeCatalog()
 
 	files := legacyGearsetFiles()
 	outcomes := make([]appdb.ImportOutcome, 0, len(files))
@@ -350,30 +342,40 @@ type RecalculationRequest struct {
 	PreEquipped        map[string]string      `json:"pre_equipped"`
 	PreFilledAugments  map[string]interface{} `json:"pre_filled_augments"`
 	PreFilledFiligrees map[string][]string    `json:"pre_filled_filigrees"`
+	BaselineBonuses    []BaselineBonus        `json:"baseline_bonuses,omitempty"`
 }
 
-// RecalculateGearset evaluates the gear the user has equipped.
-//
-// This is what the Calculate button became. No solver runs: solver.py's
-// recalculate branch returns before any candidate pool exists (0.5.1 Phase 4).
+// RecalculateGearset evaluates the gear the user has equipped directly in-process
+// using Go's internal/rules engine (zero subprocess overhead).
 func (a *App) RecalculateGearset(request RecalculationRequest) (ResultPayload, error) {
-	payload := map[string]interface{}{
-		"mode":                 "recalculate",
-		"gearset_name":         request.GearsetName,
-		"max_level":            request.MaxLevel,
-		"build_type":           request.BuildType,
-		"stat_priorities":      request.StatPriorities,
-		"pre_equipped":         request.PreEquipped,
-		"pre_filled_augments":  request.PreFilledAugments,
-		"pre_filled_filigrees": request.PreFilledFiligrees,
+	started := time.Now()
+	reqBytes, err := json.Marshal(request)
+	if err != nil {
+		return ResultPayload{Success: false, ErrorMessage: "Could not serialize recalculation request: " + err.Error()}, err
+	}
+	var rReq rules.RecalculateRequest
+	if err := json.Unmarshal(reqBytes, &rReq); err != nil {
+		return ResultPayload{Success: false, ErrorMessage: "Could not parse recalculation request: " + err.Error()}, err
 	}
 
-	started := time.Now()
-	raw, err := a.runSolver(payload)
+	db, err := catalog.Open(a.activeCatalogPath())
 	if err != nil {
 		a.recordRun(configFor(request), "recalculate", ResultPayload{},
 			time.Since(started).Seconds(), err)
 		return ResultPayload{Success: false, ErrorMessage: err.Error()}, err
+	}
+	defer db.Close()
+
+	evalRes, err := rules.Recalculate(db, rReq)
+	if err != nil {
+		a.recordRun(configFor(request), "recalculate", ResultPayload{},
+			time.Since(started).Seconds(), err)
+		return ResultPayload{Success: false, ErrorMessage: err.Error()}, err
+	}
+
+	raw, err := json.Marshal(evalRes)
+	if err != nil {
+		return ResultPayload{Success: false, ErrorMessage: "Could not encode recalculation result: " + err.Error()}, err
 	}
 	var result ResultPayload
 	if err := json.Unmarshal(raw, &result); err != nil {
@@ -384,10 +386,6 @@ func (a *App) RecalculateGearset(request RecalculationRequest) (ResultPayload, e
 		return result, nil
 	}
 	result.Success = true
-	// A recalculation proposes nothing, so it never records a SUGGESTION (see
-	// shouldRecordSuggestion) — but it absolutely records a RUN. "What did my
-	// gear total to on the 11th, against catalog f91af4e6" is the question run
-	// history exists for.
 	a.recordRun(configFor(request), "recalculate", result, time.Since(started).Seconds(), nil)
 	return result, nil
 }
@@ -397,11 +395,12 @@ func (a *App) RecalculateGearset(request RecalculationRequest) (ResultPayload, e
 // restriction back.
 func configFor(request RecalculationRequest) OptimizationPayload {
 	return OptimizationPayload{
-		GearsetName:    request.GearsetName,
-		BuildType:      request.BuildType,
-		MaxLevel:       request.MaxLevel,
-		StatPriorities: request.StatPriorities,
-		PreEquipped:    request.PreEquipped,
+		GearsetName:     request.GearsetName,
+		BuildType:       request.BuildType,
+		MaxLevel:        request.MaxLevel,
+		StatPriorities:  request.StatPriorities,
+		PreEquipped:     request.PreEquipped,
+		BaselineBonuses: request.BaselineBonuses,
 	}
 }
 
@@ -417,6 +416,7 @@ func RecalculationRequestFrom(config OptimizationPayload) RecalculationRequest {
 		PreEquipped:        config.PreEquipped,
 		PreFilledAugments:  config.PreFilledAugments,
 		PreFilledFiligrees: config.PreFilledFiligrees,
+		BaselineBonuses:    config.BaselineBonuses,
 	}
 }
 
@@ -468,10 +468,12 @@ func (a *App) recordRun(config OptimizationPayload, mode string, result ResultPa
 // catalogCommit reads catalog_meta.ddobuilder_commit — which game data produced
 // these numbers.
 func (a *App) catalogCommit() string {
-	path := a.catalogDBPath
-	if path == "" {
-		path = catalogPath()
+	snap := a.catalog.Load()
+	override := a.configuredCatalogPath()
+	if snap != nil && (override == "" || override == snap.DBPath) && snap.Meta.DDOBuilderCommit != "" {
+		return snap.Meta.DDOBuilderCommit
 	}
+	path := a.activeCatalogPath()
 	db, err := catalog.Open(path)
 	if err != nil {
 		return ""
@@ -531,4 +533,41 @@ func (a *App) ListRuns(buildUUID string) ([]appdb.RunRecord, error) {
 		return nil, fmt.Errorf("user data is unavailable")
 	}
 	return appdb.ListRuns(a.appDB, buildUUID, 50)
+}
+
+// GetRunOutcome returns the realized stats, active sets, and warnings recorded for one run.
+func (a *App) GetRunOutcome(runUUID string) (appdb.RunDetail, error) {
+	if a.appDB == nil {
+		return appdb.RunDetail{}, fmt.Errorf("user data is unavailable")
+	}
+	return appdb.LoadRunDetail(a.appDB, runUUID)
+}
+
+// GetAccountOwnedPacks returns account-wide pack ownership preferences.
+func (a *App) GetAccountOwnedPacks() appdb.AccountContentPrefs {
+	if a.appDB == nil {
+		return appdb.AccountContentPrefs{Mode: "all_except", PackOwned: map[string]bool{}}
+	}
+	prefs, err := appdb.LoadAccountContentPrefs(a.appDB)
+	if err != nil {
+		a.addLog("Failed to read account owned packs: " + err.Error())
+		return appdb.AccountContentPrefs{Mode: "all_except", PackOwned: map[string]bool{}}
+	}
+	return prefs
+}
+
+// SetAccountOwnedPacks persists account-wide pack ownership preferences.
+func (a *App) SetAccountOwnedPacks(prefs appdb.AccountContentPrefs) error {
+	if a.appDB == nil {
+		return fmt.Errorf("user data is unavailable")
+	}
+	return appdb.SaveAccountContentPrefs(a.appDB, prefs)
+}
+
+// UpdateBuildChecklist saves build gear checklist progress without re-saving the full build.
+func (a *App) UpdateBuildChecklist(buildUUID string, checklist map[string]bool) error {
+	if a.appDB == nil {
+		return fmt.Errorf("user data is unavailable")
+	}
+	return appdb.UpdateBuildChecklist(a.appDB, buildUUID, checklist)
 }

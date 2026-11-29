@@ -9,7 +9,8 @@
   // too, and there was no way to look two slots or ten levels away without
   // editing the build. Every bound of the search now lives here, and nothing
   // this panel does touches the build.
-  import { showToast } from '$lib/store';
+  import { showToast, configStore, equipAndLockItem, toggleExcludedItem, isItemExcluded } from '$lib/store';
+  import { fetchItem } from '$lib/services/itemCatalog';
   import { SearchItems } from '../../../../wailsjs/go/main/App';
   import StatPicker from './StatPicker.svelte';
   import Accordion from '../ui/Accordion.svelte';
@@ -143,6 +144,29 @@
       // that is what a "slot" means for an augment.
       return entry.slots.join(', ');
   }
+
+  let equippingName: string | null = null;
+  async function handleEquipResult(sourceName: string) {
+      if (equippingName) return;
+      equippingName = sourceName;
+      try {
+          const fullItem = await fetchItem(sourceName);
+          if (!fullItem || !fullItem.Name) {
+              showToast(`Could not load details for "${sourceName}".`, 'error');
+              return;
+          }
+          const chosenSlot = equipAndLockItem(fullItem);
+          if (!chosenSlot) {
+              showToast(`No matching gear slot found for "${sourceName}".`, 'error');
+              return;
+          }
+          showToast(`Equipped and locked ${sourceName} in ${chosenSlot.replace('_', ' ')}.`, 'success');
+      } catch (e) {
+          showToast(`Could not equip "${sourceName}": ${e}`, 'error');
+      } finally {
+          equippingName = null;
+      }
+  }
 </script>
 
 <div class="panel flex flex-col h-full p-3 space-y-3 overflow-hidden">
@@ -272,10 +296,12 @@
                       <th class="px-3 py-2 font-medium">Source</th>
                       <th class="px-3 py-2 font-medium">Type</th>
                       <th class="px-3 py-2 font-medium">Details</th>
+                      <th class="px-2 py-2 font-medium text-right">Build</th>
                     </tr>
                   </thead>
                   <tbody class="divide-y divide-border">
                     {#each entries as entry}
+                      {@const excluded = entry.sourceType === 'item' && isItemExcluded($configStore.excluded_items, entry.sourceName)}
                       <tr class="hover:bg-muted/30 transition-colors">
                         <td class="px-3 py-2 font-semibold text-primary">{entry.value}</td>
                         <td class="px-3 py-2 font-medium">
@@ -306,6 +332,29 @@
                             {/if}
                           </div>
                         </td>
+                        <td class="px-2 py-2 text-right whitespace-nowrap">
+                          {#if entry.sourceType === 'item'}
+                            <div class="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                disabled={equippingName === entry.sourceName}
+                                on:click={() => handleEquipResult(entry.sourceName)}
+                                class="px-1.5 py-0.5 text-[10px] rounded border border-carved bg-void/70 text-steel hover:text-gold hover:border-gold/40 transition-colors disabled:opacity-50"
+                                title="Equip and lock into the next solve"
+                              >Equip</button>
+                              <button
+                                type="button"
+                                on:click={() => toggleExcludedItem(entry.sourceName)}
+                                class="p-1 rounded transition-colors {excluded ? 'text-crimson bg-carved/70' : 'text-steel hover:text-crimson hover:bg-carved'}"
+                                title={excluded ? 'Excluded from future solves — click to allow' : 'Exclude from future solves'}
+                                aria-label="Exclude {entry.sourceName}"
+                              >
+                                <svg class="h-3 w-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                                     stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="m4.9 4.9 14.2 14.2"/></svg>
+                              </button>
+                            </div>
+                          {/if}
+                        </td>
                       </tr>
                     {/each}
                   </tbody>
@@ -323,10 +372,12 @@
                 <th class="px-3 py-2 font-medium">Type</th>
                 <th class="px-3 py-2 font-medium">ML</th>
                 <th class="px-3 py-2 font-medium">Grants</th>
+                <th class="px-2 py-2 font-medium text-right">Build</th>
               </tr>
             </thead>
             <tbody class="divide-y divide-border">
               {#each results as entry (entry.sourceType + entry.sourceName)}
+                {@const excluded = entry.sourceType === 'item' && isItemExcluded($configStore.excluded_items, entry.sourceName)}
                 <tr class="hover:bg-muted/30 transition-colors align-top">
                   <td class="px-3 py-2 font-medium">
                     <button
@@ -356,6 +407,29 @@
                       </div>
                     {:else}
                       <span class="text-steel/50">—</span>
+                    {/if}
+                  </td>
+                  <td class="px-2 py-2 text-right whitespace-nowrap">
+                    {#if entry.sourceType === 'item'}
+                      <div class="inline-flex items-center gap-1">
+                        <button
+                          type="button"
+                          disabled={equippingName === entry.sourceName}
+                          on:click={() => handleEquipResult(entry.sourceName)}
+                          class="px-1.5 py-0.5 text-[10px] rounded border border-carved bg-void/70 text-steel hover:text-gold hover:border-gold/40 transition-colors disabled:opacity-50"
+                          title="Equip and lock into the next solve"
+                        >Equip</button>
+                        <button
+                          type="button"
+                          on:click={() => toggleExcludedItem(entry.sourceName)}
+                          class="p-1 rounded transition-colors {excluded ? 'text-crimson bg-carved/70' : 'text-steel hover:text-crimson hover:bg-carved'}"
+                          title={excluded ? 'Excluded from future solves — click to allow' : 'Exclude from future solves'}
+                          aria-label="Exclude {entry.sourceName}"
+                        >
+                          <svg class="h-3 w-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                               stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="m4.9 4.9 14.2 14.2"/></svg>
+                        </button>
+                      </div>
                     {/if}
                   </td>
                 </tr>

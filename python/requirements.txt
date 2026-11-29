@@ -1,1 +1,2 @@
 pulp
+highspy>=1.7

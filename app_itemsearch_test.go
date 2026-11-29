@@ -30,7 +30,11 @@ func TestSearchItems_ByName(t *testing.T) {
 	// of searching and never becomes an assertion about which items shipped.
 	var want string
 	var wantML int
-	for _, it := range a.itemsCache {
+	snap := a.catalog.Load()
+	if snap == nil {
+		t.Fatal("catalog snapshot is nil")
+	}
+	for _, it := range snap.Items {
 		if len(it.Name) > 6 && len(it.EquipmentSlot.Slots) > 0 && strings.ContainsRune(it.Name, ' ') {
 			want, wantML = it.Name, it.MinLevel
 			break

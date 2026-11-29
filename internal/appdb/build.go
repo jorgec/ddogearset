@@ -110,9 +110,12 @@ func saveBuildAs(db *sql.DB, catalog Catalog, config map[string]interface{},
 	// the `build` row directly would cascade-wipe every `run` row.
 	for _, table := range []string{
 		"build_priority",
+		"build_baseline_bonus",
 		"build_excluded_pack",
+		"build_excluded_item",
 		"build_caster_option",
 		"build_checklist_owned",
+		"build_raid_selection",
 		"gearset_slot",
 		"gearset_augment",
 		"gearset_filigree",
@@ -209,9 +212,11 @@ func LoadBuildWithCatalog(db *sql.DB, catalog CatalogNames, buildUUID string) (L
 	out := LoadedBuild{UUID: buildUUID, Config: map[string]interface{}{}}
 
 	var name, buildType string
-	var weaponStyle, offhandStyle, weaponDamageType, armorRestriction, reservedSlot, gearPref sql.NullString
+	var weaponStyle, offhandStyle, weaponDamageType, armorRestriction, reservedSlot, gearPref, armorJSON, ownedMode sql.NullString
 	var maxLevel, minorSlots, raidLimit, maxSearchTime int
-	var swashbuckling, runearm, isDino, excludeGomf, casterRestrict, maxColorless int
+	var maxASF, minMaxDex sql.NullInt64
+	var unownedPen, raidPen float64
+	var swashbuckling, runearm, isDino, excludeGomf, casterRestrict, maxColorless, reqCentered, enableSetAugs, enableInlineAugs, preventMLBump int
 	err := db.QueryRow(`
 		SELECT name, build_type, weapon_style, offhand_style, weapon_damage_type,
 		       armor_restriction, reserved_minor_artifact_slot, max_level,
@@ -219,12 +224,18 @@ func LoadBuildWithCatalog(db *sql.DB, catalog CatalogNames, buildUUID string) (L
 		       COALESCE(max_search_time, 0), swashbuckling, runearm_use,
 		       is_dino_artifact, exclude_gem_of_many_facets,
 		       caster_restrict_weapon_families,
-		       maximize_colorless_first, gear_preference
+		       maximize_colorless_first, gear_preference,
+		       armor_restrictions_json, max_asf, min_max_dex, require_centered,
+		       owned_preference_mode, unowned_item_penalty, raid_item_penalty,
+		       enable_set_augments, enable_inline_augments, prevent_augment_ml_bump
 		  FROM build WHERE uuid = ?`, buildUUID).Scan(
 		&name, &buildType, &weaponStyle, &offhandStyle, &weaponDamageType,
 		&armorRestriction, &reservedSlot, &maxLevel, &minorSlots, &raidLimit,
 		&maxSearchTime, &swashbuckling, &runearm, &isDino, &excludeGomf,
-		&casterRestrict, &maxColorless, &gearPref)
+		&casterRestrict, &maxColorless, &gearPref,
+		&armorJSON, &maxASF, &minMaxDex, &reqCentered,
+		&ownedMode, &unownedPen, &raidPen,
+		&enableSetAugs, &enableInlineAugs, &preventMLBump)
 	if err == sql.ErrNoRows {
 		return out, fmt.Errorf("no build with id %s", buildUUID)
 	}
@@ -254,6 +265,29 @@ func LoadBuildWithCatalog(db *sql.DB, catalog CatalogNames, buildUUID string) (L
 		pref = "balanced"
 	}
 	cfg["gear_preference"] = pref
+	if armorJSON.Valid && armorJSON.String != "" && armorJSON.String != "[]" {
+		var armors []string
+		if err := json.Unmarshal([]byte(armorJSON.String), &armors); err == nil && len(armors) > 0 {
+			cfg["armor_restrictions"] = armors
+		}
+	}
+	if maxASF.Valid {
+		cfg["max_asf"] = int(maxASF.Int64)
+	}
+	if minMaxDex.Valid {
+		cfg["min_max_dex"] = int(minMaxDex.Int64)
+	}
+	cfg["require_centered"] = reqCentered != 0
+	om := strings.TrimSpace(ownedMode.String)
+	if om == "" {
+		om = "all"
+	}
+	cfg["owned_preference_mode"] = om
+	cfg["unowned_item_penalty"] = unownedPen
+	cfg["raid_item_penalty"] = raidPen
+	cfg["enable_set_augments"] = enableSetAugs != 0
+	cfg["enable_inline_augments"] = enableInlineAugs != 0
+	cfg["prevent_augment_ml_bump"] = preventMLBump != 0
 	if weaponDamageType.Valid && weaponDamageType.String != "" {
 		cfg["weapon_damage_type"] = weaponDamageType.String
 	}
@@ -267,12 +301,27 @@ func LoadBuildWithCatalog(db *sql.DB, catalog CatalogNames, buildUUID string) (L
 	}
 	cfg["stat_priorities"] = priorities
 
+	baselines, err := loadBaselineBonuses(db, buildUUID)
+	if err != nil {
+		return out, err
+	}
+	if len(baselines) > 0 {
+		cfg["baseline_bonuses"] = baselines
+	}
+
 	packs, err := loadStrings(db,
 		"SELECT pack FROM build_excluded_pack WHERE build_uuid = ? ORDER BY pack", buildUUID)
 	if err != nil {
 		return out, err
 	}
 	cfg["excluded_packs"] = packs
+
+	excludedItems, err := loadStrings(db,
+		"SELECT item_name FROM build_excluded_item WHERE build_uuid = ? ORDER BY item_name", buildUUID)
+	if err != nil {
+		return out, err
+	}
+	cfg["excluded_items"] = excludedItems
 
 	for _, pair := range []struct{ kind, key string }{
 		{"spellpower", "caster_spellpowers"}, {"school", "caster_schools"}} {
@@ -291,6 +340,14 @@ func LoadBuildWithCatalog(db *sql.DB, catalog CatalogNames, buildUUID string) (L
 	}
 	if len(checklist) > 0 {
 		cfg["checklist_owned"] = checklist
+	}
+
+	raidSelections, err := loadRaidSelections(db, buildUUID)
+	if err != nil {
+		return out, err
+	}
+	if len(raidSelections) > 0 {
+		cfg["raid_selections"] = raidSelections
 	}
 
 	dynOrphans, err := loadGearsetOrigin(db, catalog, buildUUID, OriginEquipped, cfg)
@@ -325,6 +382,34 @@ func loadChecklistOwned(db *sql.DB, buildUUID string) (map[string]bool, error) {
 	return out, rows.Err()
 }
 
+func loadRaidSelections(db *sql.DB, buildUUID string) (map[string]map[string]interface{}, error) {
+	rows, err := db.Query(
+		"SELECT raid_name, mode, items_json FROM build_raid_selection WHERE build_uuid = ? ORDER BY raid_name",
+		buildUUID)
+	if err != nil {
+		return nil, fmt.Errorf("reading build_raid_selection: %w", err)
+	}
+	defer rows.Close()
+	out := map[string]map[string]interface{}{}
+	for rows.Next() {
+		var raidName, mode, itemsJSON string
+		if err := rows.Scan(&raidName, &mode, &itemsJSON); err != nil {
+			return nil, fmt.Errorf("scanning build_raid_selection: %w", err)
+		}
+		entry := map[string]interface{}{"mode": mode}
+		if mode == "choose" {
+			var items []string
+			if err := json.Unmarshal([]byte(itemsJSON), &items); err == nil {
+				entry["items"] = items
+			} else {
+				entry["items"] = []string{}
+			}
+		}
+		out[raidName] = entry
+	}
+	return out, rows.Err()
+}
+
 func mergeOrphans(persisted, dynamic []Orphan) []Orphan {
 	if len(dynamic) == 0 {
 		return persisted
@@ -351,7 +436,7 @@ func mergeOrphans(persisted, dynamic []Orphan) []Orphan {
 
 func loadPriorities(db *sql.DB, buildUUID string) ([]map[string]interface{}, error) {
 	rows, err := db.Query(
-		"SELECT raw_text, tier, cap FROM build_priority WHERE build_uuid = ? ORDER BY position",
+		"SELECT raw_text, tier, cap, min_floor FROM build_priority WHERE build_uuid = ? ORDER BY position",
 		buildUUID)
 	if err != nil {
 		return nil, fmt.Errorf("reading priorities: %w", err)
@@ -362,13 +447,44 @@ func loadPriorities(db *sql.DB, buildUUID string) ([]map[string]interface{}, err
 	for rows.Next() {
 		var text string
 		var tier int
-		var cap sql.NullFloat64
-		if err := rows.Scan(&text, &tier, &cap); err != nil {
+		var cap, minFloor sql.NullFloat64
+		if err := rows.Scan(&text, &tier, &cap, &minFloor); err != nil {
 			return nil, fmt.Errorf("reading priority: %w", err)
 		}
 		entry := map[string]interface{}{"stat": text, "tier": tier}
 		if cap.Valid {
 			entry["cap"] = cap.Float64
+		}
+		if minFloor.Valid {
+			entry["min_floor"] = int(minFloor.Float64)
+		}
+		out = append(out, entry)
+	}
+	return out, rows.Err()
+}
+
+func loadBaselineBonuses(db *sql.DB, buildUUID string) ([]map[string]interface{}, error) {
+	rows, err := db.Query(
+		"SELECT stat, bonus_type, value, source FROM build_baseline_bonus WHERE build_uuid = ? ORDER BY position",
+		buildUUID)
+	if err != nil {
+		return nil, fmt.Errorf("reading baseline bonuses: %w", err)
+	}
+	defer rows.Close()
+	out := []map[string]interface{}{}
+	for rows.Next() {
+		var stat, btype, source string
+		var val float64
+		if err := rows.Scan(&stat, &btype, &val, &source); err != nil {
+			return nil, fmt.Errorf("reading baseline bonus: %w", err)
+		}
+		entry := map[string]interface{}{
+			"stat":       stat,
+			"bonus_type": btype,
+			"value":      val,
+		}
+		if source != "" {
+			entry["source"] = source
 		}
 		out = append(out, entry)
 	}
@@ -438,18 +554,19 @@ func loadGearsetOrigin(db *sql.DB, catalog CatalogNames, buildUUID, origin strin
 	cfg["pre_equipped"] = equipped
 
 	grouped := map[string]map[string][]string{}
-	rows, err = db.Query(`SELECT slot, colour, augment_uuid, augment_name FROM gearset_augment
+	rows, err = db.Query(`SELECT slot, colour, augment_uuid, augment_name, is_inline FROM gearset_augment
 		WHERE build_uuid = ? AND origin = ? ORDER BY slot, colour, position`, buildUUID, origin)
 	if err != nil {
 		return nil, fmt.Errorf("reading gearset augments: %w", err)
 	}
 	for rows.Next() {
 		var slot, colour, augUUID, name string
-		if err := rows.Scan(&slot, &colour, &augUUID, &name); err != nil {
+		var isInline int
+		if err := rows.Scan(&slot, &colour, &augUUID, &name, &isInline); err != nil {
 			rows.Close()
 			return nil, err
 		}
-		if catalog != nil {
+		if catalog != nil && isInline == 0 {
 			currentName, ok := catalog.AugmentName(augUUID)
 			if !ok {
 				dynOrphans = append(dynOrphans, Orphan{

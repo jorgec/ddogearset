@@ -39,7 +39,7 @@ func nowRFC3339() string { return time.Now().UTC().Format(time.RFC3339) }
 // version cannot be migrated, only guessed at, and this one is expected to
 // outlive many app versions. Same reasoning as catalog_meta's versioning
 // (schema §5.1.1), applied to the database that actually matters.
-const SchemaVersion = 3
+const SchemaVersion = 6
 
 // DDL mirrors docs/0.5.0/01_CATALOG_AND_APP_SCHEMA.md §5.2. Where this and the
 // document disagree, the document is the spec and this is the bug.
@@ -176,11 +176,13 @@ CREATE TABLE orphan_reference (
 // release first created it. Passed in rather than read from a global because
 // internal/ cannot import main.
 func Open(path, appVersion string) (*sql.DB, error) {
-	dsn := fmt.Sprintf("file:%s?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)", path)
+	dsn := fmt.Sprintf("file:%s?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_txlock=immediate", path)
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("opening app database %s: %w", path, err)
 	}
+	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
 	if err := db.Ping(); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("app database %s did not open: %w", path, err)

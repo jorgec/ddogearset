@@ -3,6 +3,7 @@ package appdb
 import (
 	"database/sql"
 	"path/filepath"
+	"sync"
 	"testing"
 )
 
@@ -71,7 +72,7 @@ func TestMigrationBringsASchema1FileForward(t *testing.T) {
 	if v, _ := SchemaVersionOf(migrated); v != SchemaVersion {
 		t.Errorf("after migration: schema %d, want %d", v, SchemaVersion)
 	}
-	for _, table := range []string{"run", "build_checklist_owned"} {
+	for _, table := range []string{"run", "build_checklist_owned", "build_excluded_item", "trove_owned_name", "trove_meta", "account_content_pref", "account_pack", "build_raid_selection"} {
 		if n := count(t, migrated, "SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?", table); n != 1 {
 			t.Errorf("the migration did not create %s", table)
 		}
@@ -165,6 +166,52 @@ func TestMigrationBringsASchema2FileForward(t *testing.T) {
 	runs, err := ListRuns(migrated, "b2", 0)
 	if err != nil || len(runs) != 1 || runs[0].UUID != "r1" {
 		t.Errorf("runs after migration = %+v (%v)", runs, err)
+	}
+}
+
+func TestMigrationBringsASchema3FileForward(t *testing.T) {
+	db, path := openRawSchema1DB(t)
+	for _, m := range migrations[:2] {
+		if _, err := db.Exec(m.sql); err != nil {
+			db.Close()
+			t.Fatalf("applying schema-%d DDL: %v", m.to, err)
+		}
+		if _, err := db.Exec("UPDATE app_meta SET schema_version = ? WHERE id = 1", m.to); err != nil {
+			db.Close()
+			t.Fatalf("stamping schema %d: %v", m.to, err)
+		}
+	}
+	if _, err := db.Exec(`INSERT INTO build (uuid, name, created_at, updated_at, app_version, build_type)
+		VALUES ('b3', 'v3 Build', '2026-08-12T00:00:00Z', '2026-08-12T00:00:00Z', '0.6.1', 'Melee')`); err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO owned_item (item_uuid, item_name, imported_at)
+		VALUES ('item-helm', 'Legendary Lamordian Bowler', '2026-08-12T00:00:00Z')`); err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	db.Close()
+
+	migrated, err := Open(path, testAppVersion)
+	if err != nil {
+		t.Fatalf("migrating schema 3 -> 4: %v", err)
+	}
+	defer migrated.Close()
+
+	if v, _ := SchemaVersionOf(migrated); v != SchemaVersion {
+		t.Errorf("schema after migration = %d, want %d", v, SchemaVersion)
+	}
+	var itemName, char, loc string
+	if err := migrated.QueryRow("SELECT item_name, character, location FROM owned_item WHERE item_uuid = 'item-helm'").
+		Scan(&itemName, &char, &loc); err != nil {
+		t.Fatalf("reading migrated owned_item: %v", err)
+	}
+	if itemName != "Legendary Lamordian Bowler" || char != "" || loc != "" {
+		t.Errorf("migrated owned_item = (%q, %q, %q)", itemName, char, loc)
+	}
+	if _, err := LoadBuild(migrated, "b3"); err != nil {
+		t.Fatalf("LoadBuild after schema 3 -> 4 migration: %v", err)
 	}
 }
 
@@ -361,5 +408,186 @@ func TestParseActiveSetHandlesNamesContainingParentheses(t *testing.T) {
 		if name != tc.name || pieces != tc.pieces {
 			t.Errorf("parseActiveSet(%q) = %q/%d, want %q/%d", tc.label, name, pieces, tc.name, tc.pieces)
 		}
+	}
+}
+
+func TestMigrationBringsASchema4FileForward(t *testing.T) {
+	db, path := openRawSchema1DB(t)
+	for _, m := range migrations[:3] {
+		if _, err := db.Exec(m.sql); err != nil {
+			db.Close()
+			t.Fatalf("applying schema-%d DDL: %v", m.to, err)
+		}
+		if _, err := db.Exec("UPDATE app_meta SET schema_version = ? WHERE id = 1", m.to); err != nil {
+			db.Close()
+			t.Fatalf("stamping schema %d: %v", m.to, err)
+		}
+	}
+	db.Close()
+
+	migrated, err := Open(path, testAppVersion)
+	if err != nil {
+		t.Fatalf("migrating schema 4 -> 5: %v", err)
+	}
+	defer migrated.Close()
+
+	if v, _ := SchemaVersionOf(migrated); v != SchemaVersion {
+		t.Errorf("schema after migration = %d, want %d", v, SchemaVersion)
+	}
+	if _, err := LoadAccountContentPrefs(migrated); err != nil {
+		t.Fatalf("LoadAccountContentPrefs after 4->5 migration: %v", err)
+	}
+}
+
+func TestLoadRunDetailReturnsStatsSetsAndWarnings(t *testing.T) {
+	db, buildUUID := savedBuild(t)
+	runUUID, err := RecordRun(db, succeededRun(buildUUID), sampleOutcome())
+	if err != nil {
+		t.Fatal(err)
+	}
+	detail, err := LoadRunDetail(db, runUUID)
+	if err != nil {
+		t.Fatalf("LoadRunDetail: %v", err)
+	}
+	if detail.RunUUID != runUUID || detail.RealizedStats["Charisma"] != 8.0 || detail.OtherStats["Dodge"] != 3.0 {
+		t.Errorf("unexpected stats in LoadRunDetail: %+v", detail)
+	}
+	if len(detail.ActiveSets) != 4 || len(detail.Warnings) != 1 {
+		t.Errorf("unexpected sets/warnings in LoadRunDetail: %+v", detail)
+	}
+}
+
+func TestConcurrentWritesAndReadsNoSQLiteBusy(t *testing.T) {
+	db, buildUUID := savedBuild(t)
+	cat := newFakeCatalog()
+
+	const workers = 8
+	const iters = 10
+	errs := make(chan error, workers*iters)
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for i := 0; i < iters; i++ {
+				if _, err := RecordRun(db, succeededRun(buildUUID), sampleOutcome()); err != nil {
+					errs <- err
+					return
+				}
+				if id%2 == 0 {
+					if _, err := SaveBuild(db, cat, sampleConfig(), testAppVersion); err != nil {
+						errs <- err
+						return
+					}
+				} else {
+					if _, err := SaveSuggestion(db, cat, buildUUID, map[string]interface{}{
+						"gearSet": map[string]interface{}{},
+					}); err != nil {
+						errs <- err
+						return
+					}
+					if _, err := ListBuilds(db); err != nil {
+						errs <- err
+						return
+					}
+				}
+			}
+		}(w)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent appdb operation failed: %v", err)
+	}
+}
+
+func TestMigrationBringsASchema5FileForwardAndRoundTripsP3Fields(t *testing.T) {
+	db, path := openRawSchema1DB(t)
+	for _, m := range migrations[:4] {
+		if _, err := db.Exec(m.sql); err != nil {
+			db.Close()
+			t.Fatalf("applying schema-%d DDL: %v", m.to, err)
+		}
+		if _, err := db.Exec("UPDATE app_meta SET schema_version = ? WHERE id = 1", m.to); err != nil {
+			db.Close()
+			t.Fatalf("stamping schema %d: %v", m.to, err)
+		}
+	}
+	db.Close()
+
+	migrated, err := Open(path, testAppVersion)
+	if err != nil {
+		t.Fatalf("migrating schema 5 -> 6: %v", err)
+	}
+	defer migrated.Close()
+
+	if v, _ := SchemaVersionOf(migrated); v != SchemaVersion {
+		t.Errorf("schema after migration = %d, want %d", v, SchemaVersion)
+	}
+
+	cat := newFakeCatalog()
+	cfg := sampleConfig()
+	cfg["armor_restrictions"] = []string{"Cloth", "Light Armor"}
+	cfg["max_asf"] = float64(0)
+	cfg["min_max_dex"] = float64(15)
+	cfg["require_centered"] = true
+	cfg["owned_preference_mode"] = "prefer"
+	cfg["unowned_item_penalty"] = float64(0.6)
+	cfg["raid_item_penalty"] = float64(0.4)
+	cfg["enable_set_augments"] = true
+	cfg["enable_inline_augments"] = true
+	cfg["prevent_augment_ml_bump"] = true
+	cfg["stat_priorities"] = []interface{}{
+		map[string]interface{}{"stat": "Charisma", "tier": float64(1), "min_floor": float64(25)},
+	}
+	cfg["baseline_bonuses"] = []interface{}{
+		map[string]interface{}{"stat": "Charisma", "bonus_type": "Equipment", "value": float64(14), "source": "Filigree Set"},
+	}
+	resSave, err := SaveBuild(migrated, cat, cfg, testAppVersion)
+	if err != nil {
+		t.Fatalf("SaveBuild with P3-1 fields: %v", err)
+	}
+	// Verify suggestion with inline craftable augment copies cleanly on AcceptSuggestion without orphans.
+	orphans, err := SaveSuggestion(migrated, cat, resSave.UUID, map[string]interface{}{
+		"gearSet": map[string]interface{}{"Helmet": "Legendary Lamordian Bowler"},
+		"slots": map[string]interface{}{
+			"Helmet": map[string]interface{}{
+				"augments": []interface{}{
+					map[string]interface{}{"color": "DinoScale", "name": "Scale: Charisma", "isInline": true},
+				},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("SaveSuggestion inline augment: %v", err)
+	}
+	if len(orphans) != 0 {
+		t.Fatalf("inline augment recorded unexpected orphans: %+v", orphans)
+	}
+	if _, err := AcceptSuggestion(migrated, resSave.UUID); err != nil {
+		t.Fatalf("AcceptSuggestion inline augment: %v", err)
+	}
+	loaded, err := LoadBuild(migrated, resSave.UUID)
+	if err != nil {
+		t.Fatalf("LoadBuild: %v", err)
+	}
+	var isInlineFlag int
+	if err := migrated.QueryRow(
+		"SELECT is_inline FROM gearset_augment WHERE build_uuid = ? AND origin = 'equipped' AND augment_name = 'Scale: Charisma'",
+		resSave.UUID,
+	).Scan(&isInlineFlag); err != nil || isInlineFlag != 1 {
+		t.Errorf("equipped inline augment is_inline = %d (err=%v), want 1", isInlineFlag, err)
+	}
+	if got, ok := loaded.Config["max_asf"].(int); !ok || got != 0 {
+		t.Errorf("loaded max_asf = %v (%T), want int(0)", loaded.Config["max_asf"], loaded.Config["max_asf"])
+	}
+	if loaded.Config["owned_preference_mode"] != "prefer" || loaded.Config["require_centered"] != true {
+		t.Errorf("loaded P3 config mismatch: %+v", loaded.Config)
+	}
+	if baselines, ok := loaded.Config["baseline_bonuses"].([]map[string]interface{}); !ok || len(baselines) != 1 {
+		t.Errorf("loaded baseline_bonuses = %+v", loaded.Config["baseline_bonuses"])
+	}
+	if len(loaded.Orphans) != 0 {
+		t.Errorf("inline augment caused orphan on LoadBuildWithCatalog: %+v", loaded.Orphans)
 	}
 }

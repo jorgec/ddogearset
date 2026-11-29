@@ -1,5 +1,6 @@
 // Sprite-sheet geometry for the DDO character-sheet harness board.
 // docs/PHASE12_PLAN.md §2.1 — measured from the real assets.
+import type { main } from '../../wailsjs/go/models';
 
 export const SHEET_W = 412;
 export const SHEET_H = 731;
@@ -93,4 +94,29 @@ export function rarityClass(name: string, ml: number): string {
     if (n.startsWith('legendary') || ml >= 30) return 'text-gold';
     if (n.startsWith('epic') || ml >= 20) return 'text-[#A78BFA]';
     return 'text-vellum';
+}
+
+// Mirrors app.go's isWeapon2Locked and python/solver.py's resolve_weapon_lists.
+export function isWeapon2Locked(
+    cfg: Pick<main.OptimizationPayload, 'build_type' | 'weapon_style' | 'swashbuckling' | 'offhand_style' | 'runearm_use'>
+): boolean {
+    if (cfg.build_type === 'Tank') return false;
+    switch (cfg.weapon_style) {
+        case 'Two Handed Fighting':
+        case 'Bow':
+        case 'Quarterstaff':
+        case 'Two-Handed Weapon':
+            return true;
+        case 'Repeating Crossbow':
+        case 'Great Crossbow':
+        case 'Dual Crossbow':
+            return !cfg.runearm_use;
+        case 'Single Weapon Fighting': {
+            if (cfg.swashbuckling) return false;
+            const os = cfg.offhand_style ?? '';
+            return os === '' || os === 'None' || os === 'Empty';
+        }
+        default:
+            return false;
+    }
 }

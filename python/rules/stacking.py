@@ -24,21 +24,31 @@ def _is_stacking(b_type):
     return (b_type or '').lower().strip() in STACKING_TYPES
 
 
-def _collect_contributions(equipped, aug_list, fil_weapon, fil_artifact, sets):
+_BONUS_TYPE_CANONICAL = {
+    'resistance': 'Resistance',
+}
+
+
+def _norm_bonus(b_type):
+    if not b_type:
+        return b_type
+    cleaned = b_type.strip()
+    return _BONUS_TYPE_CANONICAL.get(cleaned.lower(), cleaned)
+
+
+def _collect_contributions(
+    equipped,
+    aug_list,
+    fil_weapon,
+    fil_artifact,
+    sets,
+    baseline_bonuses=None,
+    augments_by_slot=None,
+):
     """Direct arithmetic against a fixed gearset — the same computation
     calculate_only mode performs.
 
     Returns `{(stat, b_type): [(val, origin, source_name)]}`.
-
-    The source NAME is carried alongside the value because recalculation has to
-    report provenance ("23.0 Enhancement (Melancholic Force Spell Critical
-    Damage)"), and the ILP path only had it because it kept a parallel
-    `sources_tracking` structure beside the model. Recording it here instead
-    means one collector answers both "what does this gearset total" and "where
-    did each part of that come from" — a second walk over the same gear to
-    recover names is exactly how two answers drift apart.
-
-    Callers that only want values ignore the third element.
     """
     contrib = collections.defaultdict(list)
 
@@ -46,21 +56,45 @@ def _collect_contributions(equipped, aug_list, fil_weapon, fil_artifact, sets):
         for stat, b_type, val in item['buffs']:
             if b_type == WEAPON_BASE_BONUS_TYPE and slot != WEAPON_BASE_SLOT:
                 continue
-            contrib[(stat, b_type)].append((val, 'item', item['name']))
+            contrib[(stat, _norm_bonus(b_type))].append((val, 'item', item['name']))
 
     for aug in aug_list:
         for stat, b_type, val in aug['buffs']:
-            contrib[(stat, b_type)].append((val, 'augment', aug['name']))
+            contrib[(stat, _norm_bonus(b_type))].append((val, 'augment', aug['name']))
 
     for f in list(fil_weapon) + list(fil_artifact):
         for stat, b_type, val in f['buffs']:
-            contrib[(stat, b_type)].append((val, 'filigree', f['name']))
+            contrib[(stat, _norm_bonus(b_type))].append((val, 'filigree', f['name']))
+
+    for bb in baseline_bonuses or []:
+        stat = (bb.get('stat') or '').strip()
+        b_type = _norm_bonus(bb.get('bonus_type') or '')
+        try:
+            val = float(bb.get('value') or 0)
+        except (ValueError, TypeError):
+            val = 0.0
+        if not stat or not b_type or val == 0:
+            continue
+        src = (bb.get('source') or '').strip()
+        label = f"Baseline ({src})" if src else "Build Baseline"
+        contrib[(stat, b_type)].append((val, 'baseline', label))
+
+    suppressed_slots = set()
+    if augments_by_slot:
+        for slot, slot_augs in augments_by_slot.items():
+            if any(a.get('suppress_set_bonus') for a in (slot_augs or [])):
+                suppressed_slots.add(slot)
 
     # Set bonuses recomputed with the candidate substituted.
     piece_counts = collections.Counter()
-    for _slot, item in equipped:
+    for slot, item in equipped:
+        if slot in suppressed_slots:
+            continue
         for k in item.get('sets', []) or []:
             piece_counts[k] += 1
+    for aug in aug_list:
+        for s in aug.get('sets', []) or []:
+            piece_counts[s] += 1
     for f in list(fil_weapon) + list(fil_artifact):
         sets_list = f.get('sets') or ([f['set']] if f.get('set') else [])
         for s in sets_list:
@@ -71,7 +105,7 @@ def _collect_contributions(equipped, aug_list, fil_weapon, fil_artifact, sets):
         for m, buffs in tiers.items():
             if pieces >= m:
                 for stat, b_type, val in buffs:
-                    contrib[(stat, b_type)].append((val, 'set', f'{k} ({m} Piece)'))
+                    contrib[(stat, _norm_bonus(b_type))].append((val, 'set', f'{k} ({m} Piece)'))
 
     return contrib
 

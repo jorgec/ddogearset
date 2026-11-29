@@ -16,12 +16,35 @@
 # shared libraries have to be decompressed at load time, which is exactly the
 # per-invocation cost this change exists to remove.
 
+from PyInstaller.utils.hooks import collect_all
+
+_highspy_binaries = []
+_highspy_datas = []
+_highspy_hidden = []
+try:
+    _highspy_datas, _highspy_binaries, _highspy_hidden = collect_all('highspy')
+except ImportError:
+    pass
+
 a = Analysis(
     ['solver.py'],
-    pathex=[],
-    binaries=[],
-    datas=[],
-    hiddenimports=[],
+    pathex=['..'],
+    binaries=_highspy_binaries,
+    datas=_highspy_datas,
+    hiddenimports=[
+        'pulp.apis.highs_api',
+        'etl',
+        'etl.cli',
+        'etl.walk',
+        'etl.transform',
+        'etl.load',
+        'etl.identity',
+        'etl.aliases',
+        'etl.drift',
+        'etl.stat_dimension',
+        'parser',
+        *_highspy_hidden,
+    ],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

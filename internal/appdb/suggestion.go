@@ -106,8 +106,8 @@ func AcceptSuggestion(db *sql.DB, buildUUID string) (int, error) {
 		`INSERT INTO gearset_slot (build_uuid, origin, slot, item_uuid, item_name)
 		 SELECT build_uuid, 'equipped', slot, item_uuid, item_name
 		   FROM gearset_slot WHERE build_uuid = ? AND origin = 'suggested'`,
-		`INSERT INTO gearset_augment (build_uuid, origin, slot, colour, position, augment_uuid, augment_name)
-		 SELECT build_uuid, 'equipped', slot, colour, position, augment_uuid, augment_name
+		`INSERT INTO gearset_augment (build_uuid, origin, slot, colour, position, augment_uuid, augment_name, is_inline)
+		 SELECT build_uuid, 'equipped', slot, colour, position, augment_uuid, augment_name, is_inline
 		   FROM gearset_augment WHERE build_uuid = ? AND origin = 'suggested'`,
 		`INSERT INTO gearset_filigree (build_uuid, origin, bucket, position, filigree_uuid, filigree_name)
 		 SELECT build_uuid, 'equipped', bucket, position, filigree_uuid, filigree_name

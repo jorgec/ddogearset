@@ -20,6 +20,7 @@
 export interface StatTaxonomyLeaf {
     label: string; // display text, e.g. "Fire Spellpower"
     stat: string; // exact wire string, e.g. "fire spellpower"
+    synonyms?: string[]; // extra search keywords for StatPicker
     note?: string; // caveat text shown in the picker and under the placed chip
     advanced?: boolean; // render muted/de-emphasized to steer users elsewhere
 }
@@ -42,20 +43,29 @@ const UNDOCUMENTED_PROC =
 
 // Element list shared by Spell Lore and Spell Critical Damage
 // (docs/STAT_SHORTCUTS.md §2/§3).
-const SPELL_ELEMENTS: [string, string][] = [
-    ['Fire', 'fire'],
-    ['Electric', 'electric'],
-    ['Cold', 'cold'],
-    ['Acid', 'acid'],
-    ['Sonic', 'sonic'],
-    ['Force', 'force'],
-    ['Poison', 'poison'],
-    ['Positive', 'positive'],
-    ['Negative', 'negative'],
-    ['All Elements (Universal)', 'all'],
+export const SPELL_ELEMENTS: [string, string, string[]?][] = [
+    ['Fire', 'fire', ['combustion']],
+    ['Electric', 'electric', ['magnetism']],
+    ['Cold', 'cold', ['glaciation']],
+    ['Acid', 'acid', ['corrosion']],
+    ['Sonic', 'sonic', ['resonance']],
+    ['Force', 'force', ['kinetic', 'impulse']],
+    ['Poison', 'poison', ['blight']],
+    ['Positive', 'positive', ['devotion', 'healing']],
+    ['Negative', 'negative', ['nullification']],
+    ['Light', 'light', ['radiance']],
+    ['Alignment', 'alignment'],
+    ['Repair', 'repair', ['reconstruction']],
+    ['Rust', 'rust'],
+    ['Physical', 'physical'],
+    ['Good', 'good'],
+    ['Evil', 'evil'],
+    ['Lawful', 'lawful'],
+    ['Chaos', 'chaos'],
+    ['All Elements (Universal)', 'all', ['universal']],
 ];
 
-const SPELL_SCHOOLS = [
+export const SPELL_SCHOOLS = [
     'Evocation',
     'Necromancy',
     'Enchantment',
@@ -67,9 +77,10 @@ const SPELL_SCHOOLS = [
 ];
 
 function elementLeaves(suffix: string): StatTaxonomyLeaf[] {
-    return SPELL_ELEMENTS.map(([label, key]) => ({
+    return SPELL_ELEMENTS.map(([label, key, synonyms]) => ({
         label,
         stat: `${key} ${suffix}`,
+        ...(synonyms ? { synonyms } : {}),
     }));
 }
 
@@ -101,6 +112,56 @@ const SPELL_FOCUS_MASTERY_BONUS_TYPES = [
 ];
 
 export const STAT_TAXONOMY: StatTaxonomyCategory[] = [
+    {
+        label: 'Abilities',
+        children: [
+            { label: 'Strength', stat: 'strength', synonyms: ['str', 'ability'] },
+            { label: 'Dexterity', stat: 'dexterity', synonyms: ['dex', 'ability'] },
+            { label: 'Constitution', stat: 'constitution', synonyms: ['con', 'ability'] },
+            { label: 'Intelligence', stat: 'intelligence', synonyms: ['int', 'ability'] },
+            { label: 'Wisdom', stat: 'wisdom', synonyms: ['wis', 'ability'] },
+            { label: 'Charisma', stat: 'charisma', synonyms: ['cha', 'ability'] },
+        ],
+    },
+    {
+        label: 'Defenses & Survivability',
+        children: [
+            { label: 'PRR (Physical Resistance Rating)', stat: 'prr', synonyms: ['physical sheltering', 'sheltering', 'physical resistance rating'] },
+            { label: 'MRR (Magical Resistance Rating)', stat: 'mrr', synonyms: ['magical sheltering', 'sheltering', 'magical resistance rating'] },
+            { label: 'MRR Cap', stat: 'mrr cap', synonyms: ['magical resistance rating cap'] },
+            { label: 'Hit Points', stat: 'hit points', synonyms: ['hp', 'health'] },
+            { label: 'False Life', stat: 'false life', synonyms: ['hp'] },
+            { label: 'Vitality', stat: 'vitality', synonyms: ['hp'] },
+            { label: 'Profane Lifeforce', stat: 'profane lifeforce', synonyms: ['hp'] },
+            { label: 'Healing Amplification', stat: 'healing amplification', synonyms: ['hamp', 'positive healing amplification'] },
+            { label: 'Negative Healing Amplification', stat: 'negative healing amplification', synonyms: ['neg hamp'] },
+            { label: 'Repair Amplification', stat: 'repair amplification', synonyms: ['ramp'] },
+            { label: 'Fortification', stat: 'fortification', synonyms: ['fort'] },
+            { label: 'Dodge', stat: 'dodge' },
+            { label: 'Dodge Cap', stat: 'dodge cap', synonyms: ['max dodge', 'dodge cap bonus'] },
+            { label: 'Incorporeality', stat: 'incorporeality', synonyms: ['ghostly', 'miss chance'] },
+            { label: 'Armor Class', stat: 'armor class', synonyms: ['ac', 'natural armor', 'protection'] },
+            { label: 'All Saves', stat: 'all saves', synonyms: ['resistance', 'parrying', 'saves'] },
+            { label: 'Fortitude Save', stat: 'fortitude', synonyms: ['fort save', 'saves'] },
+            { label: 'Reflex Save', stat: 'reflex', synonyms: ['reflex save', 'saves'] },
+            { label: 'Will Save', stat: 'will', synonyms: ['will save', 'saves'] },
+        ],
+    },
+    {
+        label: 'Offense & Tactics',
+        children: [
+            { label: 'Accuracy', stat: 'accuracy', synonyms: ['to hit', 'attack bonus'] },
+            { label: 'Deadly', stat: 'deadly', synonyms: ['damage bonus'] },
+            { label: 'Deception', stat: 'deception', synonyms: ['sneak attack', 'bluff'] },
+            { label: 'Sneak Attack Damage', stat: 'sneak attack damage', synonyms: ['sneak', 'deception'] },
+            { label: 'Combat Mastery', stat: 'combat mastery', synonyms: ['tactical dc', 'tactics'] },
+            { label: 'Stunning', stat: 'stunning', synonyms: ['stun dc', 'tactics'] },
+            { label: 'Trip', stat: 'trip', synonyms: ['trip dc', 'tactics'] },
+            { label: 'Sunder', stat: 'sunder', synonyms: ['sunder dc', 'tactics'] },
+            { label: 'Assassinate', stat: 'assassinate', synonyms: ['assassinate dc'] },
+            { label: 'Spell Penetration', stat: 'spell penetration', synonyms: ['spell pen'] },
+        ],
+    },
     {
         label: 'Spell Schools (Spell DC)',
         children: [
@@ -208,7 +269,7 @@ export const STAT_TAXONOMY: StatTaxonomyCategory[] = [
     },
     {
         label: 'Spell Resources',
-        children: [{ label: 'Spell Points', stat: 'spell points' }],
+        children: [{ label: 'Spell Points', stat: 'spell points', synonyms: ['wizardry', 'sp', 'mana'] }],
     },
     {
         label: 'Warlock',
@@ -244,8 +305,8 @@ export const STAT_TAXONOMY: StatTaxonomyCategory[] = [
     {
         label: 'Attack Speed',
         children: [
-            { label: 'Melee Alacrity', stat: 'melee alacrity' },
-            { label: 'Ranged Alacrity', stat: 'ranged alacrity' },
+            { label: 'Melee Alacrity', stat: 'melee alacrity', synonyms: ['speed', 'attack speed'] },
+            { label: 'Ranged Alacrity', stat: 'ranged alacrity', synonyms: ['speed', 'ranged speed'] },
         ],
     },
     {
@@ -267,7 +328,7 @@ export const STAT_TAXONOMY: StatTaxonomyCategory[] = [
     },
     {
         label: 'Armor Piercing',
-        children: [{ label: 'Armor Piercing', stat: 'armor piercing' }],
+        children: [{ label: 'Armor Piercing', stat: 'armor piercing', synonyms: ['fortification bypass', 'fort bypass'] }],
     },
     {
         label: 'Two-Weapon Fighting',
@@ -454,13 +515,14 @@ export const STAT_TAXONOMY: StatTaxonomyCategory[] = [
 export const BUILD_TYPE_PROMOTED_CATEGORY: Record<string, string> = {
     Melee: 'Power',
     Ranged: 'Power',
-    Tank: 'Power',
+    Tank: 'Defenses & Survivability',
     Caster: 'Spellpower',
 };
 
 export interface FlatStatEntry {
     label: string;
     stat: string;
+    synonyms?: string[];
     note?: string;
     advanced?: boolean;
     path: string; // "Spellpower › Elemental"

@@ -1,5 +1,19 @@
 export namespace appdb {
 	
+	export class AccountContentPrefs {
+	    mode: string;
+	    packOwned: Record<string, boolean>;
+	
+	    static createFrom(source: any = {}) {
+	        return new AccountContentPrefs(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.mode = source["mode"];
+	        this.packOwned = source["packOwned"];
+	    }
+	}
 	export class BuildSummary {
 	    uuid: string;
 	    name: string;
@@ -89,6 +103,26 @@ export namespace appdb {
 		}
 	}
 	
+	export class RunDetail {
+	    runUuid: string;
+	    realizedStats: Record<string, number>;
+	    otherStats: Record<string, number>;
+	    activeSets: string[];
+	    warnings: any[];
+	
+	    static createFrom(source: any = {}) {
+	        return new RunDetail(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.runUuid = source["runUuid"];
+	        this.realizedStats = source["realizedStats"];
+	        this.otherStats = source["otherStats"];
+	        this.activeSets = source["activeSets"];
+	        this.warnings = source["warnings"];
+	    }
+	}
 	export class RunRecord {
 	    uuid: string;
 	    buildUuid: string;
@@ -186,10 +220,43 @@ export namespace main {
 		    return a;
 		}
 	}
+	export class BaselineBonus {
+	    stat: string;
+	    bonus_type: string;
+	    value: number;
+	    source?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new BaselineBonus(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.stat = source["stat"];
+	        this.bonus_type = source["bonus_type"];
+	        this.value = source["value"];
+	        this.source = source["source"];
+	    }
+	}
+	export class RaidSelectionRule {
+	    mode: string;
+	    items?: string[];
+	
+	    static createFrom(source: any = {}) {
+	        return new RaidSelectionRule(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.mode = source["mode"];
+	        this.items = source["items"];
+	    }
+	}
 	export class StatPriorityEntry {
 	    stat: string;
 	    tier?: number;
 	    cap?: number;
+	    min_floor?: number;
 	    value?: number;
 	
 	    static createFrom(source: any = {}) {
@@ -201,6 +268,7 @@ export namespace main {
 	        this.stat = source["stat"];
 	        this.tier = source["tier"];
 	        this.cap = source["cap"];
+	        this.min_floor = source["min_floor"];
 	        this.value = source["value"];
 	    }
 	}
@@ -222,6 +290,7 @@ export namespace main {
 	    exclude_gem_of_many_facets: boolean;
 	    runearm_use: boolean;
 	    excluded_packs: string[];
+	    excluded_items?: string[];
 	    owned_item_names?: string[];
 	    raid_item_limit: number;
 	    is_dino_artifact: boolean;
@@ -235,6 +304,21 @@ export namespace main {
 	    gear_preference?: string;
 	    max_search_time?: number;
 	    mode?: string;
+	    top_k?: number;
+	    diversity_min_diff?: number;
+	    compare_paradigms?: boolean;
+	    raid_selections?: Record<string, RaidSelectionRule>;
+	    armor_restrictions?: string[];
+	    max_asf?: number;
+	    min_max_dex?: number;
+	    require_centered?: boolean;
+	    owned_preference_mode?: string;
+	    unowned_item_penalty?: number;
+	    raid_item_penalty?: number;
+	    enable_set_augments?: boolean;
+	    enable_inline_augments?: boolean;
+	    prevent_augment_ml_bump?: boolean;
+	    baseline_bonuses?: BaselineBonus[];
 	    target_slot: string;
 	    current_item: string;
 	    equipped_items: Record<string, string>;
@@ -263,6 +347,7 @@ export namespace main {
 	        this.exclude_gem_of_many_facets = source["exclude_gem_of_many_facets"];
 	        this.runearm_use = source["runearm_use"];
 	        this.excluded_packs = source["excluded_packs"];
+	        this.excluded_items = source["excluded_items"];
 	        this.owned_item_names = source["owned_item_names"];
 	        this.raid_item_limit = source["raid_item_limit"];
 	        this.is_dino_artifact = source["is_dino_artifact"];
@@ -276,6 +361,21 @@ export namespace main {
 	        this.gear_preference = source["gear_preference"];
 	        this.max_search_time = source["max_search_time"];
 	        this.mode = source["mode"];
+	        this.top_k = source["top_k"];
+	        this.diversity_min_diff = source["diversity_min_diff"];
+	        this.compare_paradigms = source["compare_paradigms"];
+	        this.raid_selections = this.convertValues(source["raid_selections"], RaidSelectionRule, true);
+	        this.armor_restrictions = source["armor_restrictions"];
+	        this.max_asf = source["max_asf"];
+	        this.min_max_dex = source["min_max_dex"];
+	        this.require_centered = source["require_centered"];
+	        this.owned_preference_mode = source["owned_preference_mode"];
+	        this.unowned_item_penalty = source["unowned_item_penalty"];
+	        this.raid_item_penalty = source["raid_item_penalty"];
+	        this.enable_set_augments = source["enable_set_augments"];
+	        this.enable_inline_augments = source["enable_inline_augments"];
+	        this.prevent_augment_ml_bump = source["prevent_augment_ml_bump"];
+	        this.baseline_bonuses = this.convertValues(source["baseline_bonuses"], BaselineBonus);
 	        this.target_slot = source["target_slot"];
 	        this.current_item = source["current_item"];
 	        this.equipped_items = source["equipped_items"];
@@ -341,6 +441,144 @@ export namespace main {
 		}
 	}
 	
+	
+	export class CatalogPackInfo {
+	    name: string;
+	    itemCount: number;
+	    isExpansion: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new CatalogPackInfo(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.name = source["name"];
+	        this.itemCount = source["itemCount"];
+	        this.isExpansion = source["isExpansion"];
+	    }
+	}
+	export class CatalogRaidItem {
+	    name: string;
+	    minLevel: number;
+	    slots: string[];
+	    isMinor: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new CatalogRaidItem(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.name = source["name"];
+	        this.minLevel = source["minLevel"];
+	        this.slots = source["slots"];
+	        this.isMinor = source["isMinor"];
+	    }
+	}
+	export class CatalogRaidGroup {
+	    name: string;
+	    adventurePack: string;
+	    minLevel: number;
+	    maxLevel: number;
+	    items: CatalogRaidItem[];
+	
+	    static createFrom(source: any = {}) {
+	        return new CatalogRaidGroup(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.name = source["name"];
+	        this.adventurePack = source["adventurePack"];
+	        this.minLevel = source["minLevel"];
+	        this.maxLevel = source["maxLevel"];
+	        this.items = this.convertValues(source["items"], CatalogRaidItem);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	
+	export class CatalogStatus {
+	    source: string;
+	    catalogVersion: number;
+	    ddobuilderVersion: string;
+	    ddobuilderCommit: string;
+	    builtAt: string;
+	    registryLineageId: string;
+	    customSourceDir?: string;
+	    activePath: string;
+	    itemCount: number;
+	    augmentCount: number;
+	    filigreeCount: number;
+	    setCount: number;
+	    packCount: number;
+	    raidCount: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new CatalogStatus(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.source = source["source"];
+	        this.catalogVersion = source["catalogVersion"];
+	        this.ddobuilderVersion = source["ddobuilderVersion"];
+	        this.ddobuilderCommit = source["ddobuilderCommit"];
+	        this.builtAt = source["builtAt"];
+	        this.registryLineageId = source["registryLineageId"];
+	        this.customSourceDir = source["customSourceDir"];
+	        this.activePath = source["activePath"];
+	        this.itemCount = source["itemCount"];
+	        this.augmentCount = source["augmentCount"];
+	        this.filigreeCount = source["filigreeCount"];
+	        this.setCount = source["setCount"];
+	        this.packCount = source["packCount"];
+	        this.raidCount = source["raidCount"];
+	    }
+	}
+	export class CatalogUpdateCheck {
+	    available: boolean;
+	    compatible: boolean;
+	    currentVersion: number;
+	    latestVersion: number;
+	    latestDdoVersion: string;
+	    latestCommit: string;
+	    reason?: string;
+	    downloadUrl?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new CatalogUpdateCheck(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.available = source["available"];
+	        this.compatible = source["compatible"];
+	        this.currentVersion = source["currentVersion"];
+	        this.latestVersion = source["latestVersion"];
+	        this.latestDdoVersion = source["latestDdoVersion"];
+	        this.latestCommit = source["latestCommit"];
+	        this.reason = source["reason"];
+	        this.downloadUrl = source["downloadUrl"];
+	    }
+	}
 	export class ConsolidationReport {
 	    status: string;
 	    elapsedSeconds: number;
@@ -358,6 +596,308 @@ export namespace main {
 	        this.itemsEquipped = source["itemsEquipped"];
 	        this.duplicateSources = source["duplicateSources"];
 	    }
+	}
+	export class DDOBuildExportResult {
+	    success: boolean;
+	    errorMessage?: string;
+	    filePath?: string;
+	    clipboardText?: string;
+	    slotCount: number;
+	    warnings?: string[];
+	
+	    static createFrom(source: any = {}) {
+	        return new DDOBuildExportResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.success = source["success"];
+	        this.errorMessage = source["errorMessage"];
+	        this.filePath = source["filePath"];
+	        this.clipboardText = source["clipboardText"];
+	        this.slotCount = source["slotCount"];
+	        this.warnings = source["warnings"];
+	    }
+	}
+	export class DDOBuildGearEntry {
+	    lifeIndex: number;
+	    lifeName: string;
+	    race: string;
+	    alignment: string;
+	    buildIndex: number;
+	    level: number;
+	    clampedLevel: number;
+	    classes: string[];
+	    classSummary: string;
+	    gearsetName: string;
+	    isActiveGear: boolean;
+	    equipped: Record<string, string>;
+	    augments: Record<string, any>;
+	    filigrees: Record<string, string[]>;
+	    slotCount: number;
+	    matchedCatalogCount: number;
+	    unmatchedItems?: string[];
+	    minorArtifactSlot?: string;
+	    minorArtifactFiligreeSlots: number;
+	    inferredBuildType: string;
+	    inferredWeaponStyle: string;
+	    inferredOffhandStyle: string;
+	    inferredArmorRestrictions?: string[];
+	    inferredMaxAsf?: number;
+	    inferredRequireCentered: boolean;
+	    inferredRunearmUse: boolean;
+	    inferredNotes?: string[];
+	
+	    static createFrom(source: any = {}) {
+	        return new DDOBuildGearEntry(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.lifeIndex = source["lifeIndex"];
+	        this.lifeName = source["lifeName"];
+	        this.race = source["race"];
+	        this.alignment = source["alignment"];
+	        this.buildIndex = source["buildIndex"];
+	        this.level = source["level"];
+	        this.clampedLevel = source["clampedLevel"];
+	        this.classes = source["classes"];
+	        this.classSummary = source["classSummary"];
+	        this.gearsetName = source["gearsetName"];
+	        this.isActiveGear = source["isActiveGear"];
+	        this.equipped = source["equipped"];
+	        this.augments = source["augments"];
+	        this.filigrees = source["filigrees"];
+	        this.slotCount = source["slotCount"];
+	        this.matchedCatalogCount = source["matchedCatalogCount"];
+	        this.unmatchedItems = source["unmatchedItems"];
+	        this.minorArtifactSlot = source["minorArtifactSlot"];
+	        this.minorArtifactFiligreeSlots = source["minorArtifactFiligreeSlots"];
+	        this.inferredBuildType = source["inferredBuildType"];
+	        this.inferredWeaponStyle = source["inferredWeaponStyle"];
+	        this.inferredOffhandStyle = source["inferredOffhandStyle"];
+	        this.inferredArmorRestrictions = source["inferredArmorRestrictions"];
+	        this.inferredMaxAsf = source["inferredMaxAsf"];
+	        this.inferredRequireCentered = source["inferredRequireCentered"];
+	        this.inferredRunearmUse = source["inferredRunearmUse"];
+	        this.inferredNotes = source["inferredNotes"];
+	    }
+	}
+	export class DDOBuildInspection {
+	    success: boolean;
+	    errorMessage?: string;
+	    filePath?: string;
+	    fileName?: string;
+	    builds: DDOBuildGearEntry[];
+	    defaultIndex: number;
+	    suggestedBaselines?: BaselineBonus[];
+	    warnings?: string[];
+	
+	    static createFrom(source: any = {}) {
+	        return new DDOBuildInspection(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.success = source["success"];
+	        this.errorMessage = source["errorMessage"];
+	        this.filePath = source["filePath"];
+	        this.fileName = source["fileName"];
+	        this.builds = this.convertValues(source["builds"], DDOBuildGearEntry);
+	        this.defaultIndex = source["defaultIndex"];
+	        this.suggestedBaselines = this.convertValues(source["suggestedBaselines"], BaselineBonus);
+	        this.warnings = source["warnings"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class OptimizationPayload {
+	    gearset_name: string;
+	    max_level: number;
+	    build_type: string;
+	    weapon_style: string;
+	    swashbuckling: boolean;
+	    offhand_style: string;
+	    weapon_damage_type?: string;
+	    caster_restrict_weapon_families: boolean;
+	    caster_spellpowers: string[];
+	    caster_schools: string[];
+	    stat_priorities: StatPriorityEntry[];
+	    armor_restriction: string;
+	    reserved_minor_artifact_slot: string;
+	    minor_artifact_filigree_slots: number;
+	    exclude_gem_of_many_facets: boolean;
+	    runearm_use: boolean;
+	    excluded_packs: string[];
+	    excluded_items?: string[];
+	    owned_item_names?: string[];
+	    raid_item_limit: number;
+	    is_dino_artifact: boolean;
+	    output_filename: string;
+	    pre_equipped: Record<string, string>;
+	    pre_filled_augments: Record<string, any>;
+	    pre_filled_filigrees: Record<string, string[]>;
+	    checklist_owned?: Record<string, boolean>;
+	    calculate_only: boolean;
+	    maximize_colorless_first?: boolean;
+	    gear_preference?: string;
+	    max_search_time?: number;
+	    mode?: string;
+	    top_k?: number;
+	    diversity_min_diff?: number;
+	    compare_paradigms?: boolean;
+	    raid_selections?: Record<string, RaidSelectionRule>;
+	    armor_restrictions?: string[];
+	    max_asf?: number;
+	    min_max_dex?: number;
+	    require_centered?: boolean;
+	    owned_preference_mode?: string;
+	    unowned_item_penalty?: number;
+	    raid_item_penalty?: number;
+	    enable_set_augments?: boolean;
+	    enable_inline_augments?: boolean;
+	    prevent_augment_ml_bump?: boolean;
+	    baseline_bonuses?: BaselineBonus[];
+	
+	    static createFrom(source: any = {}) {
+	        return new OptimizationPayload(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.gearset_name = source["gearset_name"];
+	        this.max_level = source["max_level"];
+	        this.build_type = source["build_type"];
+	        this.weapon_style = source["weapon_style"];
+	        this.swashbuckling = source["swashbuckling"];
+	        this.offhand_style = source["offhand_style"];
+	        this.weapon_damage_type = source["weapon_damage_type"];
+	        this.caster_restrict_weapon_families = source["caster_restrict_weapon_families"];
+	        this.caster_spellpowers = source["caster_spellpowers"];
+	        this.caster_schools = source["caster_schools"];
+	        this.stat_priorities = this.convertValues(source["stat_priorities"], StatPriorityEntry);
+	        this.armor_restriction = source["armor_restriction"];
+	        this.reserved_minor_artifact_slot = source["reserved_minor_artifact_slot"];
+	        this.minor_artifact_filigree_slots = source["minor_artifact_filigree_slots"];
+	        this.exclude_gem_of_many_facets = source["exclude_gem_of_many_facets"];
+	        this.runearm_use = source["runearm_use"];
+	        this.excluded_packs = source["excluded_packs"];
+	        this.excluded_items = source["excluded_items"];
+	        this.owned_item_names = source["owned_item_names"];
+	        this.raid_item_limit = source["raid_item_limit"];
+	        this.is_dino_artifact = source["is_dino_artifact"];
+	        this.output_filename = source["output_filename"];
+	        this.pre_equipped = source["pre_equipped"];
+	        this.pre_filled_augments = source["pre_filled_augments"];
+	        this.pre_filled_filigrees = source["pre_filled_filigrees"];
+	        this.checklist_owned = source["checklist_owned"];
+	        this.calculate_only = source["calculate_only"];
+	        this.maximize_colorless_first = source["maximize_colorless_first"];
+	        this.gear_preference = source["gear_preference"];
+	        this.max_search_time = source["max_search_time"];
+	        this.mode = source["mode"];
+	        this.top_k = source["top_k"];
+	        this.diversity_min_diff = source["diversity_min_diff"];
+	        this.compare_paradigms = source["compare_paradigms"];
+	        this.raid_selections = this.convertValues(source["raid_selections"], RaidSelectionRule, true);
+	        this.armor_restrictions = source["armor_restrictions"];
+	        this.max_asf = source["max_asf"];
+	        this.min_max_dex = source["min_max_dex"];
+	        this.require_centered = source["require_centered"];
+	        this.owned_preference_mode = source["owned_preference_mode"];
+	        this.unowned_item_penalty = source["unowned_item_penalty"];
+	        this.raid_item_penalty = source["raid_item_penalty"];
+	        this.enable_set_augments = source["enable_set_augments"];
+	        this.enable_inline_augments = source["enable_inline_augments"];
+	        this.prevent_augment_ml_bump = source["prevent_augment_ml_bump"];
+	        this.baseline_bonuses = this.convertValues(source["baseline_bonuses"], BaselineBonus);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class DecodedShareCode {
+	    success: boolean;
+	    errorMessage?: string;
+	    payload: OptimizationPayload;
+	    gearsetName: string;
+	    maxLevel: number;
+	    buildType: string;
+	    weaponStyle: string;
+	    priorityCount: number;
+	    slotCount: number;
+	    augmentCount: number;
+	    filigreeCount: number;
+	    baselineCount: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new DecodedShareCode(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.success = source["success"];
+	        this.errorMessage = source["errorMessage"];
+	        this.payload = this.convertValues(source["payload"], OptimizationPayload);
+	        this.gearsetName = source["gearsetName"];
+	        this.maxLevel = source["maxLevel"];
+	        this.buildType = source["buildType"];
+	        this.weaponStyle = source["weaponStyle"];
+	        this.priorityCount = source["priorityCount"];
+	        this.slotCount = source["slotCount"];
+	        this.augmentCount = source["augmentCount"];
+	        this.filigreeCount = source["filigreeCount"];
+	        this.baselineCount = source["baselineCount"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
 	}
 	export class EffectDetail {
 	    stat: string;
@@ -409,153 +949,66 @@ export namespace main {
 	        this.message = source["message"];
 	    }
 	}
-	export class OptimizationPayload {
-	    gearset_name: string;
-	    max_level: number;
-	    build_type: string;
-	    weapon_style: string;
-	    swashbuckling: boolean;
-	    offhand_style: string;
-	    weapon_damage_type?: string;
-	    caster_restrict_weapon_families: boolean;
-	    caster_spellpowers: string[];
-	    caster_schools: string[];
-	    stat_priorities: StatPriorityEntry[];
-	    armor_restriction: string;
-	    reserved_minor_artifact_slot: string;
-	    minor_artifact_filigree_slots: number;
-	    exclude_gem_of_many_facets: boolean;
-	    runearm_use: boolean;
-	    excluded_packs: string[];
-	    owned_item_names?: string[];
-	    raid_item_limit: number;
-	    is_dino_artifact: boolean;
-	    output_filename: string;
-	    pre_equipped: Record<string, string>;
-	    pre_filled_augments: Record<string, any>;
-	    pre_filled_filigrees: Record<string, string[]>;
-	    checklist_owned?: Record<string, boolean>;
-	    calculate_only: boolean;
-	    maximize_colorless_first?: boolean;
-	    gear_preference?: string;
-	    max_search_time?: number;
-	    mode?: string;
-	
-	    static createFrom(source: any = {}) {
-	        return new OptimizationPayload(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.gearset_name = source["gearset_name"];
-	        this.max_level = source["max_level"];
-	        this.build_type = source["build_type"];
-	        this.weapon_style = source["weapon_style"];
-	        this.swashbuckling = source["swashbuckling"];
-	        this.offhand_style = source["offhand_style"];
-	        this.weapon_damage_type = source["weapon_damage_type"];
-	        this.caster_restrict_weapon_families = source["caster_restrict_weapon_families"];
-	        this.caster_spellpowers = source["caster_spellpowers"];
-	        this.caster_schools = source["caster_schools"];
-	        this.stat_priorities = this.convertValues(source["stat_priorities"], StatPriorityEntry);
-	        this.armor_restriction = source["armor_restriction"];
-	        this.reserved_minor_artifact_slot = source["reserved_minor_artifact_slot"];
-	        this.minor_artifact_filigree_slots = source["minor_artifact_filigree_slots"];
-	        this.exclude_gem_of_many_facets = source["exclude_gem_of_many_facets"];
-	        this.runearm_use = source["runearm_use"];
-	        this.excluded_packs = source["excluded_packs"];
-	        this.owned_item_names = source["owned_item_names"];
-	        this.raid_item_limit = source["raid_item_limit"];
-	        this.is_dino_artifact = source["is_dino_artifact"];
-	        this.output_filename = source["output_filename"];
-	        this.pre_equipped = source["pre_equipped"];
-	        this.pre_filled_augments = source["pre_filled_augments"];
-	        this.pre_filled_filigrees = source["pre_filled_filigrees"];
-	        this.checklist_owned = source["checklist_owned"];
-	        this.calculate_only = source["calculate_only"];
-	        this.maximize_colorless_first = source["maximize_colorless_first"];
-	        this.gear_preference = source["gear_preference"];
-	        this.max_search_time = source["max_search_time"];
-	        this.mode = source["mode"];
-	    }
-	
-		convertValues(a: any, classs: any, asMap: boolean = false): any {
-		    if (!a) {
-		        return a;
-		    }
-		    if (a.slice && a.map) {
-		        return (a as any[]).map(elem => this.convertValues(elem, classs));
-		    } else if ("object" === typeof a) {
-		        if (asMap) {
-		            for (const key of Object.keys(a)) {
-		                a[key] = new classs(a[key]);
-		            }
-		            return a;
-		        }
-		        return new classs(a);
-		    }
-		    return a;
-		}
-	}
-	export class LoadedBuildPayload {
-	    uuid: string;
+	export class LadderFarmingItem {
 	    name: string;
-	    config: OptimizationPayload;
-	    orphans?: appdb.Orphan[];
+	    slot: string;
+	    ml: number;
+	    pack?: string;
+	    isRaid: boolean;
+	    firstLevel: number;
+	    lastLevel: number;
+	    levels: number[];
 	
 	    static createFrom(source: any = {}) {
-	        return new LoadedBuildPayload(source);
+	        return new LadderFarmingItem(source);
 	    }
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.uuid = source["uuid"];
 	        this.name = source["name"];
-	        this.config = this.convertValues(source["config"], OptimizationPayload);
-	        this.orphans = this.convertValues(source["orphans"], appdb.Orphan);
+	        this.slot = source["slot"];
+	        this.ml = source["ml"];
+	        this.pack = source["pack"];
+	        this.isRaid = source["isRaid"];
+	        this.firstLevel = source["firstLevel"];
+	        this.lastLevel = source["lastLevel"];
+	        this.levels = source["levels"];
 	    }
-	
-		convertValues(a: any, classs: any, asMap: boolean = false): any {
-		    if (!a) {
-		        return a;
-		    }
-		    if (a.slice && a.map) {
-		        return (a as any[]).map(elem => this.convertValues(elem, classs));
-		    } else if ("object" === typeof a) {
-		        if (asMap) {
-		            for (const key of Object.keys(a)) {
-		                a[key] = new classs(a[key]);
-		            }
-		            return a;
-		        }
-		        return new classs(a);
-		    }
-		    return a;
-		}
 	}
-	
-	export class RecalculationRequest {
-	    gearset_name: string;
-	    max_level: number;
-	    build_type: string;
-	    stat_priorities: StatPriorityEntry[];
-	    pre_equipped: Record<string, string>;
-	    pre_filled_augments: Record<string, any>;
-	    pre_filled_filigrees: Record<string, string[]>;
+	export class LadderPackSummary {
+	    pack: string;
+	    itemCount: number;
+	    raidCount: number;
 	
 	    static createFrom(source: any = {}) {
-	        return new RecalculationRequest(source);
+	        return new LadderPackSummary(source);
 	    }
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.gearset_name = source["gearset_name"];
-	        this.max_level = source["max_level"];
-	        this.build_type = source["build_type"];
-	        this.stat_priorities = this.convertValues(source["stat_priorities"], StatPriorityEntry);
-	        this.pre_equipped = source["pre_equipped"];
-	        this.pre_filled_augments = source["pre_filled_augments"];
-	        this.pre_filled_filigrees = source["pre_filled_filigrees"];
+	        this.pack = source["pack"];
+	        this.itemCount = source["itemCount"];
+	        this.raidCount = source["raidCount"];
+	    }
+	}
+	export class LadderFarmingSummary {
+	    items: LadderFarmingItem[];
+	    packs: LadderPackSummary[];
+	    totalUniqueItems: number;
+	    totalRaidItems: number;
+	    totalCarriedTransitions: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new LadderFarmingSummary(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.items = this.convertValues(source["items"], LadderFarmingItem);
+	        this.packs = this.convertValues(source["packs"], LadderPackSummary);
+	        this.totalUniqueItems = source["totalUniqueItems"];
+	        this.totalRaidItems = source["totalRaidItems"];
+	        this.totalCarriedTransitions = source["totalCarriedTransitions"];
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -673,6 +1126,10 @@ export namespace main {
 	    unmetTier4?: string[];
 	    unmatchedPriorities?: string[];
 	    degraded?: boolean;
+	    alternativeGearsets?: any[];
+	    paradigmComparison?: Record<string, any>;
+	    unmetFloors?: any[];
+	    swapSummary?: Record<string, any>;
 	
 	    static createFrom(source: any = {}) {
 	        return new ResultPayload(source);
@@ -698,6 +1155,10 @@ export namespace main {
 	        this.unmetTier4 = source["unmetTier4"];
 	        this.unmatchedPriorities = source["unmatchedPriorities"];
 	        this.degraded = source["degraded"];
+	        this.alternativeGearsets = source["alternativeGearsets"];
+	        this.paradigmComparison = source["paradigmComparison"];
+	        this.unmetFloors = source["unmetFloors"];
+	        this.swapSummary = source["swapSummary"];
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -717,6 +1178,341 @@ export namespace main {
 		    }
 		    return a;
 		}
+	}
+	export class LadderMilestone {
+	    level: number;
+	    success: boolean;
+	    errorMessage?: string;
+	    result?: ResultPayload;
+	    carryForwardSlots: string[];
+	    newSlots: string[];
+	    carriedCount: number;
+	    totalSlots: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new LadderMilestone(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.level = source["level"];
+	        this.success = source["success"];
+	        this.errorMessage = source["errorMessage"];
+	        this.result = this.convertValues(source["result"], ResultPayload);
+	        this.carryForwardSlots = source["carryForwardSlots"];
+	        this.newSlots = source["newSlots"];
+	        this.carriedCount = source["carriedCount"];
+	        this.totalSlots = source["totalSlots"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	
+	export class LadderStatRow {
+	    stat: string;
+	    tier: number;
+	    values: Record<string, number>;
+	
+	    static createFrom(source: any = {}) {
+	        return new LadderStatRow(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.stat = source["stat"];
+	        this.tier = source["tier"];
+	        this.values = source["values"];
+	    }
+	}
+	export class LevelingLadderPayload {
+	    gearset_name: string;
+	    max_level: number;
+	    build_type: string;
+	    weapon_style: string;
+	    swashbuckling: boolean;
+	    offhand_style: string;
+	    weapon_damage_type?: string;
+	    caster_restrict_weapon_families: boolean;
+	    caster_spellpowers: string[];
+	    caster_schools: string[];
+	    stat_priorities: StatPriorityEntry[];
+	    armor_restriction: string;
+	    reserved_minor_artifact_slot: string;
+	    minor_artifact_filigree_slots: number;
+	    exclude_gem_of_many_facets: boolean;
+	    runearm_use: boolean;
+	    excluded_packs: string[];
+	    excluded_items?: string[];
+	    owned_item_names?: string[];
+	    raid_item_limit: number;
+	    is_dino_artifact: boolean;
+	    output_filename: string;
+	    pre_equipped: Record<string, string>;
+	    pre_filled_augments: Record<string, any>;
+	    pre_filled_filigrees: Record<string, string[]>;
+	    checklist_owned?: Record<string, boolean>;
+	    calculate_only: boolean;
+	    maximize_colorless_first?: boolean;
+	    gear_preference?: string;
+	    max_search_time?: number;
+	    mode?: string;
+	    top_k?: number;
+	    diversity_min_diff?: number;
+	    compare_paradigms?: boolean;
+	    raid_selections?: Record<string, RaidSelectionRule>;
+	    armor_restrictions?: string[];
+	    max_asf?: number;
+	    min_max_dex?: number;
+	    require_centered?: boolean;
+	    owned_preference_mode?: string;
+	    unowned_item_penalty?: number;
+	    raid_item_penalty?: number;
+	    enable_set_augments?: boolean;
+	    enable_inline_augments?: boolean;
+	    prevent_augment_ml_bump?: boolean;
+	    baseline_bonuses?: BaselineBonus[];
+	    ladder_breakpoints: number[];
+	    prefer_carry_forward: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new LevelingLadderPayload(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.gearset_name = source["gearset_name"];
+	        this.max_level = source["max_level"];
+	        this.build_type = source["build_type"];
+	        this.weapon_style = source["weapon_style"];
+	        this.swashbuckling = source["swashbuckling"];
+	        this.offhand_style = source["offhand_style"];
+	        this.weapon_damage_type = source["weapon_damage_type"];
+	        this.caster_restrict_weapon_families = source["caster_restrict_weapon_families"];
+	        this.caster_spellpowers = source["caster_spellpowers"];
+	        this.caster_schools = source["caster_schools"];
+	        this.stat_priorities = this.convertValues(source["stat_priorities"], StatPriorityEntry);
+	        this.armor_restriction = source["armor_restriction"];
+	        this.reserved_minor_artifact_slot = source["reserved_minor_artifact_slot"];
+	        this.minor_artifact_filigree_slots = source["minor_artifact_filigree_slots"];
+	        this.exclude_gem_of_many_facets = source["exclude_gem_of_many_facets"];
+	        this.runearm_use = source["runearm_use"];
+	        this.excluded_packs = source["excluded_packs"];
+	        this.excluded_items = source["excluded_items"];
+	        this.owned_item_names = source["owned_item_names"];
+	        this.raid_item_limit = source["raid_item_limit"];
+	        this.is_dino_artifact = source["is_dino_artifact"];
+	        this.output_filename = source["output_filename"];
+	        this.pre_equipped = source["pre_equipped"];
+	        this.pre_filled_augments = source["pre_filled_augments"];
+	        this.pre_filled_filigrees = source["pre_filled_filigrees"];
+	        this.checklist_owned = source["checklist_owned"];
+	        this.calculate_only = source["calculate_only"];
+	        this.maximize_colorless_first = source["maximize_colorless_first"];
+	        this.gear_preference = source["gear_preference"];
+	        this.max_search_time = source["max_search_time"];
+	        this.mode = source["mode"];
+	        this.top_k = source["top_k"];
+	        this.diversity_min_diff = source["diversity_min_diff"];
+	        this.compare_paradigms = source["compare_paradigms"];
+	        this.raid_selections = this.convertValues(source["raid_selections"], RaidSelectionRule, true);
+	        this.armor_restrictions = source["armor_restrictions"];
+	        this.max_asf = source["max_asf"];
+	        this.min_max_dex = source["min_max_dex"];
+	        this.require_centered = source["require_centered"];
+	        this.owned_preference_mode = source["owned_preference_mode"];
+	        this.unowned_item_penalty = source["unowned_item_penalty"];
+	        this.raid_item_penalty = source["raid_item_penalty"];
+	        this.enable_set_augments = source["enable_set_augments"];
+	        this.enable_inline_augments = source["enable_inline_augments"];
+	        this.prevent_augment_ml_bump = source["prevent_augment_ml_bump"];
+	        this.baseline_bonuses = this.convertValues(source["baseline_bonuses"], BaselineBonus);
+	        this.ladder_breakpoints = source["ladder_breakpoints"];
+	        this.prefer_carry_forward = source["prefer_carry_forward"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class LevelingLadderResult {
+	    success: boolean;
+	    errorMessage?: string;
+	    timeTaken: number;
+	    breakpoints: number[];
+	    preferCarryForward: boolean;
+	    milestones: LadderMilestone[];
+	    statProgression: LadderStatRow[];
+	    farmingSummary?: LadderFarmingSummary;
+	    warnings?: GearsetWarning[];
+	
+	    static createFrom(source: any = {}) {
+	        return new LevelingLadderResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.success = source["success"];
+	        this.errorMessage = source["errorMessage"];
+	        this.timeTaken = source["timeTaken"];
+	        this.breakpoints = source["breakpoints"];
+	        this.preferCarryForward = source["preferCarryForward"];
+	        this.milestones = this.convertValues(source["milestones"], LadderMilestone);
+	        this.statProgression = this.convertValues(source["statProgression"], LadderStatRow);
+	        this.farmingSummary = this.convertValues(source["farmingSummary"], LadderFarmingSummary);
+	        this.warnings = this.convertValues(source["warnings"], GearsetWarning);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class LoadedBuildPayload {
+	    uuid: string;
+	    name: string;
+	    config: OptimizationPayload;
+	    orphans?: appdb.Orphan[];
+	
+	    static createFrom(source: any = {}) {
+	        return new LoadedBuildPayload(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.uuid = source["uuid"];
+	        this.name = source["name"];
+	        this.config = this.convertValues(source["config"], OptimizationPayload);
+	        this.orphans = this.convertValues(source["orphans"], appdb.Orphan);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	
+	
+	export class RecalculationRequest {
+	    gearset_name: string;
+	    max_level: number;
+	    build_type: string;
+	    stat_priorities: StatPriorityEntry[];
+	    pre_equipped: Record<string, string>;
+	    pre_filled_augments: Record<string, any>;
+	    pre_filled_filigrees: Record<string, string[]>;
+	    baseline_bonuses?: BaselineBonus[];
+	
+	    static createFrom(source: any = {}) {
+	        return new RecalculationRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.gearset_name = source["gearset_name"];
+	        this.max_level = source["max_level"];
+	        this.build_type = source["build_type"];
+	        this.stat_priorities = this.convertValues(source["stat_priorities"], StatPriorityEntry);
+	        this.pre_equipped = source["pre_equipped"];
+	        this.pre_filled_augments = source["pre_filled_augments"];
+	        this.pre_filled_filigrees = source["pre_filled_filigrees"];
+	        this.baseline_bonuses = this.convertValues(source["baseline_bonuses"], BaselineBonus);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	
+	
+	export class ShareCodeResult {
+	    success: boolean;
+	    code: string;
+	    byteLength: number;
+	    discordFriendly: boolean;
+	    errorMessage?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ShareCodeResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.success = source["success"];
+	        this.code = source["code"];
+	        this.byteLength = source["byteLength"];
+	        this.discordFriendly = source["discordFriendly"];
+	        this.errorMessage = source["errorMessage"];
+	    }
 	}
 	
 	export class StatSearchEntry {
@@ -874,6 +1670,134 @@ export namespace main {
 		    return a;
 		}
 	}
+	export class SwapSetPayload {
+	    gearset_name: string;
+	    max_level: number;
+	    build_type: string;
+	    weapon_style: string;
+	    swashbuckling: boolean;
+	    offhand_style: string;
+	    weapon_damage_type?: string;
+	    caster_restrict_weapon_families: boolean;
+	    caster_spellpowers: string[];
+	    caster_schools: string[];
+	    stat_priorities: StatPriorityEntry[];
+	    armor_restriction: string;
+	    reserved_minor_artifact_slot: string;
+	    minor_artifact_filigree_slots: number;
+	    exclude_gem_of_many_facets: boolean;
+	    runearm_use: boolean;
+	    excluded_packs: string[];
+	    excluded_items?: string[];
+	    owned_item_names?: string[];
+	    raid_item_limit: number;
+	    is_dino_artifact: boolean;
+	    output_filename: string;
+	    pre_equipped: Record<string, string>;
+	    pre_filled_augments: Record<string, any>;
+	    pre_filled_filigrees: Record<string, string[]>;
+	    checklist_owned?: Record<string, boolean>;
+	    calculate_only: boolean;
+	    maximize_colorless_first?: boolean;
+	    gear_preference?: string;
+	    max_search_time?: number;
+	    mode?: string;
+	    top_k?: number;
+	    diversity_min_diff?: number;
+	    compare_paradigms?: boolean;
+	    raid_selections?: Record<string, RaidSelectionRule>;
+	    armor_restrictions?: string[];
+	    max_asf?: number;
+	    min_max_dex?: number;
+	    require_centered?: boolean;
+	    owned_preference_mode?: string;
+	    unowned_item_penalty?: number;
+	    raid_item_penalty?: number;
+	    enable_set_augments?: boolean;
+	    enable_inline_augments?: boolean;
+	    prevent_augment_ml_bump?: boolean;
+	    baseline_bonuses?: BaselineBonus[];
+	    base_equipped: Record<string, string>;
+	    swap_slots?: string[];
+	    max_swapped_slots?: number;
+	    preserve_core_sets: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new SwapSetPayload(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.gearset_name = source["gearset_name"];
+	        this.max_level = source["max_level"];
+	        this.build_type = source["build_type"];
+	        this.weapon_style = source["weapon_style"];
+	        this.swashbuckling = source["swashbuckling"];
+	        this.offhand_style = source["offhand_style"];
+	        this.weapon_damage_type = source["weapon_damage_type"];
+	        this.caster_restrict_weapon_families = source["caster_restrict_weapon_families"];
+	        this.caster_spellpowers = source["caster_spellpowers"];
+	        this.caster_schools = source["caster_schools"];
+	        this.stat_priorities = this.convertValues(source["stat_priorities"], StatPriorityEntry);
+	        this.armor_restriction = source["armor_restriction"];
+	        this.reserved_minor_artifact_slot = source["reserved_minor_artifact_slot"];
+	        this.minor_artifact_filigree_slots = source["minor_artifact_filigree_slots"];
+	        this.exclude_gem_of_many_facets = source["exclude_gem_of_many_facets"];
+	        this.runearm_use = source["runearm_use"];
+	        this.excluded_packs = source["excluded_packs"];
+	        this.excluded_items = source["excluded_items"];
+	        this.owned_item_names = source["owned_item_names"];
+	        this.raid_item_limit = source["raid_item_limit"];
+	        this.is_dino_artifact = source["is_dino_artifact"];
+	        this.output_filename = source["output_filename"];
+	        this.pre_equipped = source["pre_equipped"];
+	        this.pre_filled_augments = source["pre_filled_augments"];
+	        this.pre_filled_filigrees = source["pre_filled_filigrees"];
+	        this.checklist_owned = source["checklist_owned"];
+	        this.calculate_only = source["calculate_only"];
+	        this.maximize_colorless_first = source["maximize_colorless_first"];
+	        this.gear_preference = source["gear_preference"];
+	        this.max_search_time = source["max_search_time"];
+	        this.mode = source["mode"];
+	        this.top_k = source["top_k"];
+	        this.diversity_min_diff = source["diversity_min_diff"];
+	        this.compare_paradigms = source["compare_paradigms"];
+	        this.raid_selections = this.convertValues(source["raid_selections"], RaidSelectionRule, true);
+	        this.armor_restrictions = source["armor_restrictions"];
+	        this.max_asf = source["max_asf"];
+	        this.min_max_dex = source["min_max_dex"];
+	        this.require_centered = source["require_centered"];
+	        this.owned_preference_mode = source["owned_preference_mode"];
+	        this.unowned_item_penalty = source["unowned_item_penalty"];
+	        this.raid_item_penalty = source["raid_item_penalty"];
+	        this.enable_set_augments = source["enable_set_augments"];
+	        this.enable_inline_augments = source["enable_inline_augments"];
+	        this.prevent_augment_ml_bump = source["prevent_augment_ml_bump"];
+	        this.baseline_bonuses = this.convertValues(source["baseline_bonuses"], BaselineBonus);
+	        this.base_equipped = source["base_equipped"];
+	        this.swap_slots = source["swap_slots"];
+	        this.max_swapped_slots = source["max_swapped_slots"];
+	        this.preserve_core_sets = source["preserve_core_sets"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
 	
 	
 	export class TroveOwnedItem {
@@ -1000,6 +1924,8 @@ export namespace models {
 	    Description: string;
 	    Types: string[];
 	    MinLevel: number;
+	    SetBonuses: string[];
+	    SuppressSetBonus?: string;
 	    Effects: XMLEffect[];
 	
 	    static createFrom(source: any = {}) {
@@ -1012,6 +1938,8 @@ export namespace models {
 	        this.Description = source["Description"];
 	        this.Types = source["Types"];
 	        this.MinLevel = source["MinLevel"];
+	        this.SetBonuses = source["SetBonuses"];
+	        this.SuppressSetBonus = source["SuppressSetBonus"];
 	        this.Effects = this.convertValues(source["Effects"], XMLEffect);
 	    }
 	
@@ -1076,6 +2004,7 @@ export namespace models {
 	    MinLevel: string;
 	    Icon: string;
 	    GrantAugment: string;
+	    AddAugment: string;
 	    SetBonus: string;
 	    Effects: XMLEffect[];
 	
@@ -1090,6 +2019,7 @@ export namespace models {
 	        this.MinLevel = source["MinLevel"];
 	        this.Icon = source["Icon"];
 	        this.GrantAugment = source["GrantAugment"];
+	        this.AddAugment = source["AddAugment"];
 	        this.SetBonus = source["SetBonus"];
 	        this.Effects = this.convertValues(source["Effects"], XMLEffect);
 	    }

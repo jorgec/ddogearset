@@ -7,7 +7,7 @@ import optimizer
 from rules import evaluate
 from optimizer import PriorityEntry
 
-VALID_MODES = ("optimize", "recalculate", "alternatives", "stat_search")
+VALID_MODES = ("optimize", "recalculate", "alternatives", "stat_search", "swap_set", "leveling_ladder")
 
 # Fields that shape a SEARCH: which items the solver is allowed to propose.
 # `recalculate` evaluates gear the user already has, so none of them mean
@@ -20,8 +20,17 @@ VALID_MODES = ("optimize", "recalculate", "alternatives", "stat_search")
 # reinstated (docs/0.5.0/00_ETL_START_HERE.md §7).
 SEARCH_RESTRICTION_FIELDS = (
     "armor_restriction",
+    "armor_restrictions",
+    "max_asf",
+    "min_max_dex",
+    "require_centered",
     "excluded_packs",
+    "excluded_items",
+    "raid_selections",
     "owned_item_names",
+    "owned_preference_mode",
+    "unowned_item_penalty",
+    "raid_item_penalty",
     "raid_item_limit",
     "weapon_style",
     "offhand_style",
@@ -30,7 +39,18 @@ SEARCH_RESTRICTION_FIELDS = (
     "caster_restrict_weapon_families",
     "exclude_gem_of_many_facets",
     "is_dino_artifact",
+    "enable_set_augments",
+    "enable_inline_augments",
+    "prevent_augment_ml_bump",
+    "max_swapped_slots",
+    "swap_slots",
+    "preserve_core_sets",
     "max_search_time",
+    "top_k",
+    "diversity_min_diff",
+    "compare_paradigms",
+    "ladder_breakpoints",
+    "prefer_carry_forward",
 )
 
 
@@ -47,11 +67,23 @@ def restrictions_present(parsed_data):
         if field not in parsed_data:
             continue
         value = parsed_data[field]
+        # Numerics where `0` is a real threshold (max_asf == 0, min_max_dex == 0).
+        if field in ("max_asf", "min_max_dex"):
+            if value is None:
+                continue
+            found.append(field)
+            continue
         # Falsy covers absent, null, "", [], {} and False in one test — and
         # `in {…}` cannot be used here because a list is unhashable.
         if not value:
             continue
         if field == "raid_item_limit" and value == -1:
+            continue
+        if field == "top_k" and value == 1:
+            continue
+        if field == "diversity_min_diff" and value == 2:
+            continue
+        if field == "owned_preference_mode" and value == "all":
             continue
         found.append(field)
     return found
@@ -135,7 +167,12 @@ def parse_stat_priorities(raw, warnings=None):
             else:
                 # Shape B — Phase 9 ordered list with `value`.
                 tier = _legacy_tier(e.get('value'))
-            raw_entries.append({"stat": name, "tier": tier, "cap": e.get('cap')})
+            raw_entries.append({
+                "stat": name,
+                "tier": tier,
+                "cap": e.get('cap'),
+                "min_floor": e.get('min_floor'),
+            })
     else:
         return [], VALIDATION_PREFIX + "no stat priorities were provided."
 
@@ -189,9 +226,17 @@ def parse_stat_priorities(raw, warnings=None):
         else:
             cap = suffix_cap
 
+        min_floor = e.get('min_floor')
+        if min_floor is not None:
+            if isinstance(min_floor, bool) or not isinstance(min_floor, (int, float)) or \
+                    float(min_floor) != int(min_floor) or int(min_floor) < 0:
+                return [], (VALIDATION_PREFIX +
+                            f"'{base}' has invalid min_floor {min_floor!r} (must be a non-negative integer).")
+            min_floor = int(min_floor) if int(min_floor) > 0 else None
+
         order = tier_counts.get(tier, 0)
         tier_counts[tier] = order + 1
-        entries.append(PriorityEntry(stat=base, tier=tier, cap=cap, order=order))
+        entries.append(PriorityEntry(stat=base, tier=tier, cap=cap, order=order, min_floor=min_floor))
 
     return entries, None
 
@@ -544,32 +589,56 @@ def run_recalculate(parsed_data, entries, priority_names, sets, catalog_conn,
     wanted_augments = optimizer.flatten_pre_filled_augment_names(pre_filled_augments)
     augments_by_name, missing_augments = catalog_source.resolve_equipped_augments(
         catalog_conn, wanted_augments, priority_names)
-    for name in missing_augments:
-        unresolved.append({"kind": "augment", "name": name, "slot": None})
 
     augments_by_slot = {}
+    unresolved_inline_candidates = set()
+    max_level = int(parsed_data.get('max_level') or 34)
+    equipped_by_slot = {s: it for s, it in equipped}
     for slot, entry in (pre_filled_augments or {}).items():
         pairs = []
         if isinstance(entry, dict):
-            pairs = [(colour, name) for colour, name in entry.items()]
+            for colour, val in entry.items():
+                if isinstance(val, list):
+                    pairs.extend((colour, n) for n in val)
+                else:
+                    pairs.append((colour, val))
         elif isinstance(entry, list):
             pairs = [(None, name) for name in entry]
         chosen = []
+        missing_for_slot = []
         for colour, name in pairs:
             if not (name or '').strip():
                 continue
             matches = augments_by_name.get(name) or []
             if not matches:
+                missing_for_slot.append((colour or '', name))
                 continue
             pick = matches[0]
             if colour:
+                c_low = colour.strip().lower()
                 for m in matches:
-                    if (m.get('type') or '').strip().lower() == colour.strip().lower():
+                    m_types = {str(t).strip().lower() for t in (m.get('types') or [m.get('type') or '']) if t}
+                    if c_low in m_types:
                         pick = m
                         break
             chosen.append(pick)
+        if missing_for_slot and slot in equipped_by_slot:
+            eq_item = equipped_by_slot[slot]
+            resolved_inl, direct_sets = catalog_source.resolve_inline_augments_for_equipped(
+                catalog_conn, eq_item['name'], missing_for_slot, priority_names,
+                max_level=max_level,
+            )
+            if resolved_inl:
+                chosen.extend(resolved_inl)
+                unresolved_inline_candidates.update(r['name'] for r in resolved_inl)
+            if direct_sets is not None:
+                eq_item['sets'] = direct_sets
         if chosen:
             augments_by_slot[slot] = chosen
+
+    for name in missing_augments:
+        if name not in unresolved_inline_candidates:
+            unresolved.append({"kind": "augment", "name": name, "slot": None})
 
     filigree_names = []
     for bucket in ("weapon", "artifact"):
@@ -611,15 +680,20 @@ def run_recalculate(parsed_data, entries, priority_names, sets, catalog_conn,
           f"{sum(len(v) for v in augments_by_slot.values())} augment(s), "
           f"{len(fil_weapon) + len(fil_artifact)} filigree(s)...")
 
+    baseline_bonuses = parsed_data.get('baseline_bonuses') or None
     result = evaluate.evaluate_gearset(
         equipped, augments_by_slot, fil_weapon, fil_artifact, merged_sets,
-        entries, unresolved=unresolved)
+        entries, unresolved=unresolved, baseline_bonuses=baseline_bonuses)
     result["unmatchedPriorities"] = catalog_source.priorities_with_no_source(
         catalog_conn, priority_names)
     return result
 
 
 def main():
+    if len(sys.argv) > 1 and sys.argv[1] == "--build-catalog":
+        from etl.cli import main as etl_main
+        sys.exit(etl_main(sys.argv[2:]))
+
     if len(sys.argv) > 1:
         with open(sys.argv[1], 'r') as f:
             payload = json.load(f)
@@ -638,16 +712,11 @@ def main():
     if err:
         fail(err)
 
-    # Fail loud and early: _glpk_cmd() also raises if glpsol can't be
-    # resolved, but that's called from inside _solve()'s broad except, which
-    # would otherwise turn a missing/misconfigured GLPK into a generic "no
-    # feasible solution" instead of this specific, actionable message.
-    # recalculate is exempt: it runs no ILP, so requiring GLPK would make the
-    # one mode that needs no solver refuse to start without one.
-    if mode != "recalculate" and optimizer.resolve_glpsol_path() is None:
-        fail("GLPK (glpsol) could not be found. This build's bundled glpsol may be "
-             "missing or failed to extract; set GLPSOL_PATH, or install GLPK so "
-             "'glpsol' is on PATH, to run the solver directly.")
+    # Fail loud and early only when optimizing: recalculate, alternatives, and
+    # stat_search never invoke the MILP solver.
+    if mode in ("optimize", "swap_set", "leveling_ladder") and optimizer.resolve_solver_backend() is None:
+        fail("No MIP solver backend could be found (highspy unavailable and glpsol not found). "
+             "Install highspy, set GLPSOL_PATH, or install GLPK so 'glpsol' is on PATH.")
 
     priority_warnings = []
     if mode == "stat_search":
@@ -668,6 +737,23 @@ def main():
         priority_names = [e.stat for e in entries]
 
     armor_input = parsed_data.get('armor_restriction', '')
+    armor_restrictions_raw = parsed_data.get('armor_restrictions')
+    armor_restrictions = (
+        [str(a).strip() for a in armor_restrictions_raw if str(a).strip()]
+        if isinstance(armor_restrictions_raw, (list, tuple)) and armor_restrictions_raw else None
+    )
+    raw_max_asf = parsed_data.get('max_asf')
+    max_asf = (
+        int(raw_max_asf)
+        if raw_max_asf is not None and not isinstance(raw_max_asf, bool) else None
+    )
+    raw_min_mdb = parsed_data.get('min_max_dex')
+    min_max_dex = (
+        int(raw_min_mdb)
+        if raw_min_mdb is not None and not isinstance(raw_min_mdb, bool) else None
+    )
+    require_centered = bool(parsed_data.get('require_centered', False))
+
     # docs/HARD_REQUIRED_SLOTS_SPEC.md — weapon1_eligible_types/
     # weapon2_eligible_types are computed inside resolve_weapon_lists per
     # build_type/weapon_style (melee damage-type selection, fixed per-style
@@ -680,6 +766,7 @@ def main():
     if raw_art_slot.lower() == 'any':
         raw_art_slot = ''
     pre_equipped = parsed_data.get('pre_equipped', {})
+    base_equipped = parsed_data.get('base_equipped') or {}
     if raw_art_slot and pre_equipped:
         if raw_art_slot.lower() == 'ring':
             if pre_equipped.get('Ring_1') and pre_equipped.get('Ring_2'):
@@ -691,14 +778,23 @@ def main():
         art_slot_input = (art_slot_input + ' (dino)').strip()
     art_slots = parsed_data.get('minor_artifact_filigree_slots', 4)
     excluded_packs = parsed_data.get('excluded_packs', [])
-    # docs/TROVE_INVENTORY_IMPORT_SPEC.md — None (not []) means "no
-    # restriction": an ABSENT/empty owned_item_names must behave exactly
-    # like today's unrestricted catalog (AC-3), not "the player owns
-    # nothing". parse_items/parse_augments treat owned_names=None as
-    # unrestricted and an empty set as "match nothing", so this can't
-    # collapse the two cases.
+    excluded_items_raw = parsed_data.get('excluded_items') or []
+    excluded_items = [s.strip() for s in excluded_items_raw if s and s.strip()]
     owned_item_names_raw = parsed_data.get('owned_item_names')
     owned_item_names = set(owned_item_names_raw) if owned_item_names_raw else None
+    raw_owned_mode = parsed_data.get('owned_preference_mode')
+    if raw_owned_mode:
+        owned_preference_mode = str(raw_owned_mode).strip().lower()
+        if owned_preference_mode not in ('all', 'prefer', 'only'):
+            owned_preference_mode = 'only' if owned_item_names is not None else 'all'
+    else:
+        owned_preference_mode = 'only' if owned_item_names is not None else 'all'
+    unowned_item_penalty = float(parsed_data.get('unowned_item_penalty') or 0.0)
+    raid_item_penalty = float(parsed_data.get('raid_item_penalty') or 0.0)
+    enable_set_augments = bool(parsed_data.get('enable_set_augments', False))
+    enable_inline_augments = bool(parsed_data.get('enable_inline_augments', False))
+    prevent_augment_ml_bump = bool(parsed_data.get('prevent_augment_ml_bump', False))
+    baseline_bonuses = parsed_data.get('baseline_bonuses') or None
     raid_item_limit = parsed_data.get('raid_item_limit', None)
     pre_filled_augments = parsed_data.get('pre_filled_augments', {})
     pre_filled_filigrees = parsed_data.get('pre_filled_filigrees', {})
@@ -706,19 +802,9 @@ def main():
     maximize_colorless_first = parsed_data.get('maximize_colorless_first', False)
     gear_preference = parsed_data.get('gear_preference', 'balanced')
 
-    # DDO_CATALOG_DB is set by app.go's runSolver() to the same seeded
-    # catalog.db path Go's own item/augment/filigree caches read (see
-    # ensureCatalogSeeded in catalog_seed.go — docs/0.5.0/00_ETL_START_HERE.md
-    # Phase 6). Falling back to a project-relative default keeps
-    # `python solver.py` usable directly from a dev checkout with a catalog
-    # built by `python -m etl` sitting at the project root, the same
-    # assumption app.go's own packMappingsPath already makes.
-    catalog_db_path = os.environ.get("DDO_CATALOG_DB")
-    if not catalog_db_path:
-        for candidate in ("catalog.db", "bundled/darwin-arm64/catalog.db", "bundled/windows-amd64/catalog.db"):
-            if os.path.exists(candidate):
-                catalog_db_path = candidate
-                break
+    catalog_db_path = catalog_source.resolve_catalog_file(
+        ("catalog.db", "bundled/darwin-arm64/catalog.db", "bundled/windows-amd64/catalog.db")
+    )
     if not catalog_db_path or not os.path.exists(catalog_db_path):
         fail(f"Catalog not found at '{catalog_db_path or 'catalog.db'}'. Set DDO_CATALOG_DB, "
              f"or build one with `python -m etl` and run from the project root "
@@ -762,56 +848,101 @@ def main():
         out_file.write(f"Minor Artifact Filigree Slots: {art_slots}\n")
         out_file.write(f"Allow Gem of Many Facets: {allow_gomf}\n")
         out_file.write(f"Excluded Packs: {', '.join(excluded_packs) if excluded_packs else 'None'}\n")
+        out_file.write(f"Excluded Items: {', '.join(excluded_items) if excluded_items else 'None'}\n")
         out_file.write(f"Raid Item Limit: {raid_item_limit}\n")
         if gear_preference != 'balanced':
             out_file.write(f"Gear Preference: {gear_preference}\n")
+        solve_warnings = []
         for w in priority_warnings:
             out_file.write(f"WARNING: {w}\n")
-        # excluded_packs matching is exact-string against AdventurePack values
-        # derived from Quests.xml (see optimizer.parse_items) — a name that
-        # doesn't exactly match a real pack silently excludes nothing at all,
-        # which is exactly how GitHub issue jorgec/ddogearset#1 happened
-        # ("The Chill of Ravenloft" vs the real "Chill of Ravenloft", no
-        # "The" prefix). Surfaced via BOTH out_file (the saved-file/debug log)
-        # and print() — out_file alone is not enough: Go's RunOptimization
-        # only streams the subprocess's stdout (print()) into the Status
-        # Console in real time, it never reads gearset_output.txt, so a
-        # print()-less warning here would be invisible in the running app.
+            solve_warnings.append({"kind": "priority", "slot": "", "message": w})
         if excluded_packs:
             real_packs = catalog_source.known_adventure_pack_names(catalog_conn)
             for p in excluded_packs:
                 if p not in real_packs:
-                    msg = (f"WARNING: excluded pack '{p}' does not exactly match any known "
+                    msg = (f"excluded pack '{p}' does not exactly match any known "
                            f"AdventurePack name — it will exclude nothing. Check for typos "
                            f"or a missing/extra 'The' prefix.")
-                    out_file.write(msg + "\n")
-                    print(msg)
+                    out_file.write("WARNING: " + msg + "\n")
+                    print("WARNING: " + msg)
+                    solve_warnings.append({"kind": "excluded-pack", "slot": "", "message": msg})
         out_file.write("\n")
 
-        # A stat search carries its own ML window (the search panel owns it,
-        # independently of the build being solved for); everything else uses
-        # the level-relative default floor. Pushing the floor down into the
-        # parse — rather than filtering the answer afterwards — is what makes a
-        # narrow window cheap instead of merely short.
+        if mode == "leveling_ladder":
+            bps = parsed_data.get('ladder_breakpoints')
+            prefer_cf = bool(parsed_data.get('prefer_carry_forward', True))
+            ladder_result = optimizer.run_leveling_ladder(
+                catalog_conn, entries, priority_names, sets, bps, out_file,
+                armor_input=armor_input,
+                armor_restrictions=armor_restrictions,
+                max_asf=max_asf,
+                min_max_dex=min_max_dex,
+                require_centered=require_centered,
+                w1_list=w1_list,
+                w2_list=w2_list,
+                require_weapon2=require_weapon2,
+                weapon1_eligible_types=weapon1_eligible_types,
+                weapon2_eligible_types=weapon2_eligible_types,
+                allow_gomf=allow_gomf,
+                art_slot_input=art_slot_input,
+                art_slots=art_slots,
+                excluded_packs=excluded_packs,
+                excluded_items=excluded_items,
+                owned_item_names=owned_item_names,
+                owned_preference_mode=owned_preference_mode,
+                unowned_item_penalty=unowned_item_penalty,
+                raid_item_penalty=raid_item_penalty,
+                raid_item_limit=raid_item_limit,
+                pre_equipped=pre_equipped,
+                pre_filled_augments=pre_filled_augments,
+                pre_filled_filigrees=pre_filled_filigrees,
+                max_search_time=max_search_time,
+                maximize_colorless_first=maximize_colorless_first,
+                gear_preference=gear_preference,
+                enable_set_augments=enable_set_augments,
+                enable_inline_augments=enable_inline_augments,
+                prevent_augment_ml_bump=prevent_augment_ml_bump,
+                baseline_bonuses=baseline_bonuses,
+                prefer_carry_forward=prefer_cf,
+            )
+            if solve_warnings:
+                ladder_result["warnings"] = solve_warnings + list(ladder_result.get("warnings") or [])
+            print(f"JSON_RESULT:{json.dumps(ladder_result)}")
+            if not ladder_result.get('success'):
+                sys.exit(1)
+            return
+
         requested_min_ml = parsed_data.get('min_level')
         if mode == "stat_search" and isinstance(requested_min_ml, int) and requested_min_ml > 0:
             min_ml = min(requested_min_ml, cap)
         else:
             min_ml = max(0, cap - 6 if mode == "stat_search" else cap - 10)
-        # owned_item_names constrains what the solver may SELECT for a
-        # gearset — stat_search is a browse-the-whole-catalog feature (what's
-        # possible in the game, not what you own), so it's deliberately
-        # exempt regardless of what was loaded via LoadTroveInventory.
-        pool_owned_names = owned_item_names if mode != "stat_search" else None
-        if pool_owned_names is not None:
-            out_file.write(f"Owned-items restriction: {len(pool_owned_names)} names loaded from Trove export\n")
+        pool_owned_names = (
+            owned_item_names
+            if (mode != "stat_search" and owned_preference_mode == "only") else None
+        )
+        pool_excluded_items = excluded_items if mode != "stat_search" else None
+        if owned_item_names is not None and owned_preference_mode != "all":
+            out_file.write(f"Owned-items mode={owned_preference_mode}: {len(owned_item_names)} names loaded from Trove export\n")
         print(f"\nParsing Items (ML {min_ml}-{cap})...")
         pre_equipped_names = list(pre_equipped.values()) if pre_equipped else []
         if mode == "alternatives":
             pre_equipped_names = list((parsed_data.get('equipped_items') or {}).values())
-        items = catalog_source.parse_items(catalog_conn, cap, priority_names, armor_input, w1_list, w2_list, allow_gomf, art_slot_input, excluded_packs, pre_equipped_names, min_ml=min_ml, owned_names=pool_owned_names)
-        if pre_equipped:
-            for pe_slot, pe_name in pre_equipped.items():
+        elif mode == "swap_set":
+            pre_equipped_names = list((base_equipped or pre_equipped or {}).values())
+        items = catalog_source.parse_items(
+            catalog_conn, cap, priority_names, armor_input, w1_list, w2_list,
+            allow_gomf, art_slot_input, excluded_packs, pre_equipped_names,
+            min_ml=min_ml, owned_names=pool_owned_names,
+            excluded_items=pool_excluded_items,
+            allowed_armor_types=armor_restrictions,
+            max_asf=max_asf,
+            min_max_dex=min_max_dex,
+            require_centered=require_centered,
+            include_inline_augments=enable_inline_augments)
+        eq_for_weapon_slots = (base_equipped or pre_equipped) if mode == "swap_set" else pre_equipped
+        if eq_for_weapon_slots:
+            for pe_slot, pe_name in eq_for_weapon_slots.items():
                 if pe_slot in ('Weapon1', 'Weapon2') and pe_name:
                     for it in items:
                         if it['name'] == pe_name and pe_slot not in it['slots']:
@@ -820,11 +951,15 @@ def main():
 
         print(f"Parsing Augments (ML {min_ml}-{cap})...")
         pre_filled_augment_names = optimizer.flatten_pre_filled_augment_names(pre_filled_augments)
-        augments = catalog_source.parse_augments(catalog_conn, cap, priority_names, pre_filled_augment_names, min_ml=min_ml, owned_names=pool_owned_names, max_level=cap)
+        augments = catalog_source.parse_augments(
+            catalog_conn, cap, priority_names, pre_filled_augment_names,
+            min_ml=min_ml, owned_names=pool_owned_names, max_level=cap,
+            include_set_augments=enable_set_augments,
+            include_ml=(enable_set_augments or prevent_augment_ml_bump))
         print(f"Loaded {len(augments)} augments")
 
         filigrees = []
-        if cap >= 34 or mode == "stat_search":
+        if cap >= 20 or mode == "stat_search":
             print(f"Parsing Filigrees...")
             filigrees, filigree_sets = catalog_source.parse_filigrees(catalog_conn, priority_names)
             print(f"Loaded {len(filigrees)} filigrees")
@@ -870,19 +1005,66 @@ def main():
                 sys.exit(1)
             return
 
-        print(f"Solving ILP for max level {cap} (this may take a minute)...")
-        result = optimizer.run_optimization(
-            items, sets, augments, filigrees, entries, out_file, cap, art_slots,
-            raid_item_limit, pre_equipped, pre_filled_augments, pre_filled_filigrees,
-            mode, max_search_time,
-            weapon1_eligible_types=weapon1_eligible_types,
-            weapon2_eligible_types=weapon2_eligible_types,
-            require_weapon2=require_weapon2,
-            maximize_colorless_first=maximize_colorless_first,
-            gear_preference=gear_preference)
+        top_k = parsed_data.get('top_k', 1)
+        diversity_min_diff = parsed_data.get('diversity_min_diff', 2)
+        compare_paradigms = bool(parsed_data.get('compare_paradigms', False))
+
+        if mode == "swap_set":
+            print(f"Solving Swap-Set ILP for max level {cap}...")
+            result = optimizer.run_swap_set(
+                items, sets, augments, filigrees, entries, out_file, cap, art_slots,
+                base_equipped=(base_equipped or pre_equipped or {}),
+                pre_filled_augments=pre_filled_augments,
+                pre_filled_filigrees=pre_filled_filigrees,
+                swap_slots=parsed_data.get('swap_slots'),
+                max_swapped_slots=parsed_data.get('max_swapped_slots', 2),
+                preserve_core_sets=bool(parsed_data.get('preserve_core_sets', True)),
+                raid_item_limit=raid_item_limit,
+                max_search_time=max_search_time,
+                weapon1_eligible_types=weapon1_eligible_types,
+                weapon2_eligible_types=weapon2_eligible_types,
+                require_weapon2=require_weapon2,
+                maximize_colorless_first=maximize_colorless_first,
+                gear_preference=gear_preference,
+                catalog_conn=catalog_conn,
+                owned_names=owned_item_names,
+                owned_preference_mode=owned_preference_mode,
+                unowned_item_penalty=unowned_item_penalty,
+                raid_item_penalty=raid_item_penalty,
+                enable_set_augments=enable_set_augments,
+                enable_inline_augments=enable_inline_augments,
+                max_asf=max_asf,
+                prevent_augment_ml_bump=prevent_augment_ml_bump,
+                baseline_bonuses=baseline_bonuses)
+        else:
+            print(f"Solving ILP for max level {cap} (this may take a minute)...")
+            result = optimizer.run_optimization(
+                items, sets, augments, filigrees, entries, out_file, cap, art_slots,
+                raid_item_limit, pre_equipped, pre_filled_augments, pre_filled_filigrees,
+                mode, max_search_time,
+                weapon1_eligible_types=weapon1_eligible_types,
+                weapon2_eligible_types=weapon2_eligible_types,
+                require_weapon2=require_weapon2,
+                maximize_colorless_first=maximize_colorless_first,
+                gear_preference=gear_preference,
+                catalog_conn=catalog_conn,
+                top_k=top_k,
+                diversity_min_diff=diversity_min_diff,
+                compare_paradigms=compare_paradigms,
+                owned_names=owned_item_names,
+                owned_preference_mode=owned_preference_mode,
+                unowned_item_penalty=unowned_item_penalty,
+                raid_item_penalty=raid_item_penalty,
+                enable_set_augments=enable_set_augments,
+                enable_inline_augments=enable_inline_augments,
+                max_asf=max_asf,
+                prevent_augment_ml_bump=prevent_augment_ml_bump,
+                baseline_bonuses=baseline_bonuses)
 
         if result and result.get('success') is not False:
             final_gearset = result
+            if solve_warnings:
+                final_gearset["warnings"] = solve_warnings + list(final_gearset.get("warnings") or [])
             print(f"JSON_RESULT:{json.dumps(final_gearset)}")
             print(f"\nSuccess! Results written to {filename}")
         else:

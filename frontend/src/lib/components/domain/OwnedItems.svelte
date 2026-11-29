@@ -1,25 +1,21 @@
 <script lang="ts">
-  // Owned Items — standalone screen for browsing a Trove inventory export.
-  // Distinct from JobConfigurationForm's "Owned Items (Trove Import)" section:
-  // that one feeds $configStore.owned_item_names to constrain the solver
-  // (docs/TROVE_INVENTORY_IMPORT_SPEC.md); this one is read-only browsing,
-  // items-only (no augments — kept simple per explicit scope), pre-filtered
-  // to only names that actually matched a real DDOBuilderV2 item (Go's
-  // LoadTroveFromPath cross-references itemsByName itself, so nothing
-  // "non-usable" ever reaches this list).
-  import { troveImportStore, troveImporting } from '$lib/store';
+  import {
+    troveImportStore,
+    troveImporting,
+    configStore,
+    showToast,
+    equipAndLockItem,
+    toggleExcludedItem,
+    isItemExcluded,
+  } from '$lib/store';
+  import { pickAndImportTroveCSV, clearPersistedTrove } from '$lib/services/troveImport';
+  import { fetchItem } from '$lib/services/itemCatalog';
   import ItemDetail from './ItemDetail.svelte';
   import { fly, fade } from 'svelte/transition';
 
-  // Backed by a module-level store (store.ts), not local state. The dashboard
-  // redesign now keeps this panel mounted when another readout is fronted, so
-  // the original reason (App.svelte destroying it on every tab switch) no
-  // longer applies — but the store is still the right home, because it is the
-  // SAME store the solver form's "Owned Items (Trove Import)" accordion reads
-  // and writes: a CSV dropped on either zone has to show up in both.
   let searchQuery = '';
-
   let selectedItemName: string | null = null;
+  let equippingName: string | null = null;
 
   $: filteredItems = searchQuery.trim()
     ? $troveImportStore.items.filter(i => i.name.toLowerCase().includes(searchQuery.trim().toLowerCase()))
@@ -32,24 +28,60 @@
   function closeDrawer() {
     selectedItemName = null;
   }
+
+  async function handleEquipItem(name: string) {
+    if (equippingName) return;
+    equippingName = name;
+    try {
+      const fullItem = await fetchItem(name);
+      if (!fullItem || !fullItem.Name) {
+        showToast(`Could not load details for "${name}".`, 'error');
+        return;
+      }
+      const chosenSlot = equipAndLockItem(fullItem);
+      if (!chosenSlot) {
+        showToast(`No matching gear slot found for "${name}".`, 'error');
+        return;
+      }
+      showToast(`Equipped and locked ${name} in ${chosenSlot.replace('_', ' ')}.`, 'success');
+    } catch (e) {
+      showToast(`Could not equip "${name}": ${e}`, 'error');
+    } finally {
+      equippingName = null;
+    }
+  }
 </script>
 
 <div class="panel flex flex-col h-full space-y-3 p-3">
   <div class="space-y-2 shrink-0">
-    <div>
-      <h2 class="panel-title text-sm">Owned Items</h2>
-      <p class="text-[11px] text-steel mt-1">
-        Browse a Trove inventory export. Only items that match a real DDOBuilderV2
-        item are shown — no augments, no filigrees, no unmatched/unusable rows.
-      </p>
+    <div class="flex items-start justify-between gap-2">
+      <div>
+        <h2 class="panel-title text-sm">Owned Items</h2>
+        <p class="text-[11px] text-steel mt-1">
+          Browse a Trove inventory export, equip items into your build, or exclude items.
+        </p>
+      </div>
+      <div class="flex items-center gap-1.5 shrink-0">
+        <button
+          type="button"
+          disabled={$troveImporting}
+          on:click={() => pickAndImportTroveCSV()}
+          class="px-2 py-1 text-[11px] rounded border border-carved bg-carved/70 text-vellum hover:bg-carved transition-colors disabled:opacity-50"
+        >Choose CSV…</button>
+        {#if $troveImportStore.ownedNames.length > 0}
+          <button
+            type="button"
+            disabled={$troveImporting}
+            on:click={() => clearPersistedTrove()}
+            class="px-2 py-1 text-[11px] rounded border border-carved text-steel hover:text-crimson hover:bg-carved/40 transition-colors disabled:opacity-50"
+          >Clear</button>
+        {/if}
+      </div>
     </div>
-    <!-- Import is drag-and-drop only. The inline custom property is what Wails
-         hit-tests against on drop (App.svelte registers the handler); it must
-         be inline rather than a class, because Wails reads element.style when
-         it walks up to flag the active target. -->
+
     <div
       style="--wails-drop-target: drop"
-      class="drop-zone w-full rounded border border-dashed border-carved px-3 py-4 text-center transition-colors"
+      class="drop-zone w-full rounded border border-dashed border-carved px-3 py-3 text-center transition-colors"
     >
       {#if $troveImporting}
         <p class="text-xs text-gold">Importing…</p>
@@ -75,17 +107,15 @@
       />
     </div>
 
-    <!-- §4.4 — "a condensed table view". A real <table> needs five columns
-         that cannot fit the 30%-wide readout column, so each row folds into
-         a two-line entry: name + ML on top, provenance beneath. -->
     <div class="flex-1 min-h-0 overflow-y-auto -mx-1 px-1">
       <ul class="divide-y divide-carved">
         {#each filteredItems as item (item.name)}
-          <li>
+          {@const excluded = isItemExcluded($configStore.excluded_items, item.name)}
+          <li class="flex items-center gap-1.5 py-1.5 px-1.5 rounded hover:bg-carved/50 transition-colors group">
             <button
               type="button"
               on:click={() => openDrawer(item.name)}
-              class="w-full text-left py-1.5 px-1.5 rounded hover:bg-carved/50 transition-colors group"
+              class="flex-1 min-w-0 text-left"
             >
               <div class="flex items-baseline gap-2">
                 <span class="flex-1 text-xs font-medium text-vellum truncate group-hover:text-gold transition-colors" title={item.name}>
@@ -97,6 +127,26 @@
                 {[item.character, item.location, item.packId].filter(Boolean).join(' · ') || '—'}
               </div>
             </button>
+            <div class="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                disabled={equippingName === item.name}
+                on:click={() => handleEquipItem(item.name)}
+                class="px-1.5 py-0.5 text-[10px] rounded border border-carved bg-void/70 text-steel hover:text-gold hover:border-gold/40 transition-colors disabled:opacity-50"
+                title="Equip and lock into the next solve"
+              >Equip</button>
+              <button
+                type="button"
+                on:click={() => toggleExcludedItem(item.name)}
+                class="p-1 rounded border border-transparent transition-colors
+                       {excluded ? 'text-crimson bg-carved/70 border-crimson/40' : 'text-steel hover:text-crimson hover:bg-carved'}"
+                title={excluded ? 'Excluded from future solves — click to allow again' : 'Exclude item from future solves'}
+                aria-label="Exclude {item.name}"
+              >
+                <svg class="h-3 w-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                     stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="m4.9 4.9 14.2 14.2"/></svg>
+              </button>
+            </div>
           </li>
         {/each}
       </ul>
@@ -107,18 +157,11 @@
   {:else if !$troveImporting}
     <div class="flex-1 flex flex-col items-center justify-center text-center text-muted-foreground p-12">
       <svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" class="mb-4 opacity-50"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M7 7h.01"/><path d="M17 7h.01"/><path d="M7 17h.01"/><path d="M17 17h.01"/></svg>
-      <p>Drag a Trove inventory CSV export onto the panel above to see your usable items here.</p>
+      <p>Drag a Trove CSV export onto the panel above or click Choose CSV… to inspect your owned items.</p>
     </div>
   {/if}
 </div>
 
-<!-- Sliding drawer, matching GearsetEditor's use of ItemDetail — read-only
-     (mode="view", no slot/slotDetail) since this is a browsing screen, not a
-     gearset edit. Uses Svelte's `transition:fly` (not a manually-toggled
-     class) — the drawer's <div> only exists in the DOM while
-     selectedItemName is set, so a CSS class-based transform transition would
-     have no "closed" state to animate from; `fly` handles the enter/exit
-     animation itself regardless. -->
 {#if selectedItemName}
   <button
     class="fixed inset-0 z-40 bg-void/70 backdrop-blur-md"

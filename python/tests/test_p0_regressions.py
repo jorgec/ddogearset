@@ -76,9 +76,11 @@ def test_element_spell_terms_no_false_positives():
 
 
 def test_catalog_stat_table_zero_spellpower_false_positives():
-    catalog_path = REPO / "bundled" / "darwin-arm64" / "catalog.db"
-    if not catalog_path.exists():
-        pytest.skip("bundled darwin-arm64 catalog.db not present")
+    import catalog_source
+    resolved = catalog_source.resolve_catalog_file([REPO / "bundled" / "darwin-arm64" / "catalog.db"])
+    if not resolved:
+        pytest.skip("bundled darwin-arm64 catalog not present")
+    catalog_path = Path(resolved)
 
     all_sp_priorities = [f"{ele} spellpower" for ele in ELEMENT_SPELL_TERMS]
     conn = sqlite3.connect(f"file:{catalog_path}?mode=ro&immutable=1", uri=True)

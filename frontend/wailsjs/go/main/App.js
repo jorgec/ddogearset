@@ -6,12 +6,48 @@ export function AcceptAll(arg1) {
   return window['go']['main']['App']['AcceptAll'](arg1);
 }
 
+export function ApplyCatalogUpdate() {
+  return window['go']['main']['App']['ApplyCatalogUpdate']();
+}
+
 export function BuildIDForCurrentConfig(arg1) {
   return window['go']['main']['App']['BuildIDForCurrentConfig'](arg1);
 }
 
+export function BuildLocalCatalog(arg1) {
+  return window['go']['main']['App']['BuildLocalCatalog'](arg1);
+}
+
+export function CancelOptimization() {
+  return window['go']['main']['App']['CancelOptimization']();
+}
+
+export function CheckCatalogUpdate() {
+  return window['go']['main']['App']['CheckCatalogUpdate']();
+}
+
+export function ClearPersistedTrove() {
+  return window['go']['main']['App']['ClearPersistedTrove']();
+}
+
+export function DecodeShareCode(arg1) {
+  return window['go']['main']['App']['DecodeShareCode'](arg1);
+}
+
 export function DeleteBuild(arg1) {
   return window['go']['main']['App']['DeleteBuild'](arg1);
+}
+
+export function EncodeShareCode(arg1) {
+  return window['go']['main']['App']['EncodeShareCode'](arg1);
+}
+
+export function ExportDDOBuildClipboard(arg1, arg2) {
+  return window['go']['main']['App']['ExportDDOBuildClipboard'](arg1, arg2);
+}
+
+export function GetAccountOwnedPacks() {
+  return window['go']['main']['App']['GetAccountOwnedPacks']();
 }
 
 export function GetAppVersion() {
@@ -34,6 +70,18 @@ export function GetAvailableItems(arg1, arg2, arg3) {
   return window['go']['main']['App']['GetAvailableItems'](arg1, arg2, arg3);
 }
 
+export function GetCatalogPacks() {
+  return window['go']['main']['App']['GetCatalogPacks']();
+}
+
+export function GetCatalogRaids() {
+  return window['go']['main']['App']['GetCatalogRaids']();
+}
+
+export function GetCatalogStatus() {
+  return window['go']['main']['App']['GetCatalogStatus']();
+}
+
 export function GetDatasetVersion() {
   return window['go']['main']['App']['GetDatasetVersion']();
 }
@@ -44,6 +92,14 @@ export function GetFiligreeByName(arg1) {
 
 export function GetItemDetails(arg1) {
   return window['go']['main']['App']['GetItemDetails'](arg1);
+}
+
+export function GetPersistedTrove() {
+  return window['go']['main']['App']['GetPersistedTrove']();
+}
+
+export function GetRunOutcome(arg1) {
+  return window['go']['main']['App']['GetRunOutcome'](arg1);
 }
 
 export function GetSetBonus(arg1) {
@@ -78,6 +134,14 @@ export function ImportLegacyGearsets() {
   return window['go']['main']['App']['ImportLegacyGearsets']();
 }
 
+export function InspectDDOBuildContent(arg1, arg2) {
+  return window['go']['main']['App']['InspectDDOBuildContent'](arg1, arg2);
+}
+
+export function InspectDDOBuildFile(arg1) {
+  return window['go']['main']['App']['InspectDDOBuildFile'](arg1);
+}
+
 export function ListBuilds() {
   return window['go']['main']['App']['ListBuilds']();
 }
@@ -98,16 +162,40 @@ export function OpenFile(arg1) {
   return window['go']['main']['App']['OpenFile'](arg1);
 }
 
+export function OptimizeSwapSet(arg1) {
+  return window['go']['main']['App']['OptimizeSwapSet'](arg1);
+}
+
 export function ParseMetadata(arg1) {
   return window['go']['main']['App']['ParseMetadata'](arg1);
+}
+
+export function PickDDOBuildFile() {
+  return window['go']['main']['App']['PickDDOBuildFile']();
+}
+
+export function PickDDOBuilderFolder() {
+  return window['go']['main']['App']['PickDDOBuilderFolder']();
+}
+
+export function PickTroveCSV() {
+  return window['go']['main']['App']['PickTroveCSV']();
 }
 
 export function RecalculateGearset(arg1) {
   return window['go']['main']['App']['RecalculateGearset'](arg1);
 }
 
+export function RunLevelingLadder(arg1) {
+  return window['go']['main']['App']['RunLevelingLadder'](arg1);
+}
+
 export function RunOptimization(arg1) {
   return window['go']['main']['App']['RunOptimization'](arg1);
+}
+
+export function SaveDDOBuildXML(arg1, arg2, arg3, arg4) {
+  return window['go']['main']['App']['SaveDDOBuildXML'](arg1, arg2, arg3, arg4);
 }
 
 export function SaveGearset(arg1, arg2) {
@@ -118,6 +206,22 @@ export function SearchItems(arg1, arg2, arg3, arg4, arg5) {
   return window['go']['main']['App']['SearchItems'](arg1, arg2, arg3, arg4, arg5);
 }
 
+export function SetAccountOwnedPacks(arg1) {
+  return window['go']['main']['App']['SetAccountOwnedPacks'](arg1);
+}
+
+export function UpdateBuildChecklist(arg1, arg2) {
+  return window['go']['main']['App']['UpdateBuildChecklist'](arg1, arg2);
+}
+
+export function UseOfficialCatalog() {
+  return window['go']['main']['App']['UseOfficialCatalog']();
+}
+
 export function VerifyGearsetChecksum(arg1) {
   return window['go']['main']['App']['VerifyGearsetChecksum'](arg1);
+}
+
+export function WriteDDOBuildXMLToPath(arg1, arg2, arg3, arg4, arg5) {
+  return window['go']['main']['App']['WriteDDOBuildXMLToPath'](arg1, arg2, arg3, arg4, arg5);
 }

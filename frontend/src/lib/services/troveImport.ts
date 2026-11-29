@@ -1,25 +1,14 @@
-// Trove inventory import. Drag-and-drop only — there is no file-open button
-// any more, and this is the single place a dropped CSV is turned into app
-// state, so a drop on either zone populates everything both screens need
-// (see troveImportStore in store.ts).
-//
-// Takes a PATH and hands it to Go, which reads the file itself. That is the
-// whole point of the drag-and-drop-only design:
-//
-//   * The CSV never crosses the IPC bridge. It used to be sent TWICE,
-//     concurrently, to two RPCs that each parsed it — and Wails' calls.js
-//     swallows a failed send with nothing but a console.error and no timeout,
-//     so a send that did fail would have left the UI stuck forever.
-//   * There is no <input type="file"> in the flow at all, so the element
-//     lifetime bug that silently dropped loads cannot recur here
-//     (docs/FILE_DIALOG_SILENT_DROP.md).
-//
-// A drop also works when the window is not focused, which the button never
-// did: macOS spends the first click on an unfocused window activating it
-// (WKWebView.acceptsFirstMouse is false), so clicking straight onto the old
-// button from Finder did nothing at all.
-import { LoadTroveFromPath } from '../../../wailsjs/go/main/App';
-import { troveImportStore, troveImporting, showToast } from '$lib/store';
+// Trove inventory import (drag-and-drop via Wails OnFileDrop, native OS file
+// picker via PickTroveCSV, startup hydration via GetPersistedTrove, and reset
+// via ClearPersistedTrove).
+import {
+    LoadTroveFromPath,
+    PickTroveCSV,
+    GetPersistedTrove,
+    ClearPersistedTrove,
+} from '../../../wailsjs/go/main/App';
+import type { main } from '../../../wailsjs/go/models';
+import { troveImportStore, troveImporting, configStore, showToast } from '$lib/store';
 import { withTimeout } from '$lib/services/rpc';
 
 // Go waits up to 15s for the item catalog before answering, so this has to
@@ -29,6 +18,33 @@ const IMPORT_TIMEOUT_MS = 25_000;
 /** True when the dropped path looks like a Trove export we can read. */
 export function isCsvPath(path: string): boolean {
     return path.toLowerCase().endsWith('.csv');
+}
+
+function applyTroveResult(result: main.TroveLoadResult, restrictToOwned: boolean) {
+    troveImportStore.set({
+        fileName: result.fileName,
+        totalRows: result.totalRows,
+        ownedNames: result.ownedNames ?? [],
+        items: result.items ?? [],
+        restrictToOwned,
+    });
+    if (restrictToOwned) {
+        configStore.update((c) => {
+            if (!c.owned_preference_mode || c.owned_preference_mode === 'all') {
+                return Object.assign(c, { owned_preference_mode: 'only' });
+            }
+            return c;
+        });
+    }
+}
+
+function showImportSuccessToast(result: main.TroveLoadResult) {
+    showToast(
+        `${result.fileName} — ${result.totalRows} rows, ` +
+        `${(result.items ?? []).length} usable items, ` +
+        `${(result.ownedNames ?? []).length} owned names.`,
+        'success',
+    );
 }
 
 /**
@@ -49,23 +65,74 @@ export async function importTroveFromPath(path: string): Promise<void> {
             return;
         }
 
-        troveImportStore.set({
-            fileName: result.fileName,
-            totalRows: result.totalRows,
-            ownedNames: result.ownedNames ?? [],
-            items: result.items ?? [],
-            restrictToOwned: true,
-        });
-
-        showToast(
-            `${result.fileName} — ${result.totalRows} rows, ` +
-            `${(result.items ?? []).length} usable items, ` +
-            `${(result.ownedNames ?? []).length} owned names.`,
-            'success',
-        );
+        applyTroveResult(result, true);
+        showImportSuccessToast(result);
     } catch (e) {
         showToast('Could not import that CSV: ' + e, 'error');
     } finally {
         troveImporting.set(false);
+    }
+}
+
+/**
+ * Opens the native OS CSV picker via Go runtime.OpenFileDialog and imports the
+ * chosen Trove CSV without streaming file contents across IPC.
+ */
+export async function pickAndImportTroveCSV(): Promise<void> {
+    troveImporting.set(true);
+    try {
+        const result = await withTimeout(
+            PickTroveCSV(),
+            60_000,
+            'Trove file picker',
+        );
+        if (!result.success) {
+            if (result.errorMessage) {
+                showToast('Could not import that CSV: ' + result.errorMessage, 'error');
+            }
+            return;
+        }
+        applyTroveResult(result, true);
+        showImportSuccessToast(result);
+    } catch (e) {
+        showToast('Could not import that CSV: ' + e, 'error');
+    } finally {
+        troveImporting.set(false);
+    }
+}
+
+/**
+ * Loads any previously persisted Trove inventory from app.db on startup so
+ * Owned Items browsing and inventory badging work across restarts without
+ * forcing "Only use items I own" back on unexpectedly.
+ */
+export async function hydratePersistedTrove(): Promise<void> {
+    try {
+        const result = await GetPersistedTrove();
+        if (!result?.success) return;
+        applyTroveResult(result, false);
+    } catch {
+        // Best-effort hydration on startup; never surface a noisy toast.
+    }
+}
+
+/** Clears the persisted Trove inventory from both app.db and in-memory stores. */
+export async function clearPersistedTrove(): Promise<void> {
+    try {
+        await ClearPersistedTrove();
+        troveImportStore.set({
+            fileName: '',
+            totalRows: 0,
+            ownedNames: [],
+            items: [],
+            restrictToOwned: false,
+        });
+        configStore.update(c => Object.assign(c, {
+            owned_item_names: [],
+            owned_preference_mode: 'all',
+        }));
+        showToast('Cleared persisted Trove inventory.', 'info');
+    } catch (e) {
+        showToast('Could not clear Trove inventory: ' + e, 'error');
     }
 }

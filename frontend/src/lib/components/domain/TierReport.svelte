@@ -14,6 +14,7 @@
   $: report = $resultStore?.tierReport;
   $: tierScores = $resultStore?.tierScores ?? {};
   $: unmetTier4 = $resultStore?.unmetTier4 ?? [];
+  $: unmetFloors = ($resultStore?.unmetFloors ?? []) as Array<{ stat: string; tier: number; floor: number; achieved: number; shortfall: number }>;
   $: unmatched = $resultStore?.unmatchedPriorities ?? [];
   // Go mirrors tierReport.degraded onto the top level after unmarshaling, but
   // fall back to the nested value so this renders correctly either way.
@@ -51,14 +52,14 @@
 
     {#if degraded}
       <div class="rounded-md border border-destructive/50 bg-destructive/10 p-3 space-y-1">
-        <p class="text-xs font-semibold text-destructive">
+        <p class="text-xs font-semibold text-crimson">
           The solve completed but had to fall back somewhere. The result is still usable.
         </p>
         <!-- Notes are rendered verbatim: the solver writes human-readable
              explanations for exactly this situation, and re-wording them here
              would risk contradicting what actually happened. -->
         {#each report.notes ?? [] as note}
-          <p class="text-[11px] text-destructive/90">{note}</p>
+          <p class="text-[11px] text-crimson/90">{note}</p>
         {/each}
       </div>
     {/if}
@@ -80,7 +81,7 @@
             <tbody>
               {#each report.stages as stage (stage.tier)}
                 <tr class="border-t border-border/50">
-                  <td class="py-1 pr-3">{stage.tier}</td>
+                  <td class="py-1 pr-3">{stage.tier === 0 ? '0 (Floors)' : stage.tier}</td>
                   <td class="py-1 pr-3">{fmt(stage.goalValue, 4)}</td>
                   <td class="py-1 pr-3">
                     <span class="{stage.proven ? 'text-vitality' : 'text-gold'}">
@@ -139,6 +140,19 @@
             · {fmt(report.reconciliation.elapsedSeconds, 1)}s
           </span>
         {/if}
+      </div>
+    {/if}
+
+    {#if unmetFloors.length > 0}
+      <div class="rounded-md border border-gold/40 bg-gold/10 p-2.5 space-y-1">
+        <p class="text-xs font-semibold text-gold">Unmet Minimum Stat Floors</p>
+        <div class="flex flex-wrap gap-2">
+          {#each unmetFloors as uf}
+            <span class="rounded border border-gold/40 bg-void/40 px-2 py-0.5 text-[11px] text-vellum">
+              {uf.stat} (T{uf.tier}): {uf.achieved} / {uf.floor} <span class="text-crimson">(-{uf.shortfall})</span>
+            </span>
+          {/each}
+        </div>
       </div>
     {/if}
 

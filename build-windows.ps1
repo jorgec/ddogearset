@@ -1,4 +1,4 @@
-# build-windows.ps1 - Install every dependency and produce a self-contained
+﻿# build-windows.ps1 - Install every dependency and produce a self-contained
 # Windows build of DDO Gearset Optimizer, assuming Chocolatey as the only
 # package manager.
 #
@@ -204,11 +204,13 @@ if ($UpdateData) {
 # (docs/0.5.0/00_ETL_START_HERE.md section 6.2).
 $Release = if ($env:RELEASE) { $env:RELEASE } else { "1" }
 if ($Release -eq "1") {
-    Write-Step "Building catalog.db (strict - unresolved identity drift fails the build)..."
-    python -m etl --out "bundled\windows-amd64\catalog.db" --strict
+    Write-Step "Building catalog.db.gz (strict - unresolved identity drift fails the build)..."
+    Remove-Item "bundled\windows-amd64\catalog.db" -Force -ErrorAction SilentlyContinue
+    python -m etl --out "bundled\windows-amd64\catalog.db" --strict --compress gzip --remove-uncompressed
 } else {
-    Write-Step "Building catalog.db (permissive - RELEASE=0)..."
-    python -m etl --out "bundled\windows-amd64\catalog.db"
+    Write-Step "Building catalog.db.gz (permissive - RELEASE=0)..."
+    Remove-Item "bundled\windows-amd64\catalog.db" -Force -ErrorAction SilentlyContinue
+    python -m etl --out "bundled\windows-amd64\catalog.db" --compress gzip --remove-uncompressed
 }
 if ($LASTEXITCODE -eq 2) {
     Write-Host ""
@@ -298,12 +300,19 @@ Get-ChildItem "$BundleDir\*" -File -Include "*.db-wal", "*.db-shm", "*.log" -Err
 Write-Ok "done."
 
 Write-Step "Running wails build (this compiles the frontend and the Go binary)..."
-# Confirmed by an actual Windows run: wails does NOT append .exe to -o itself
-# on Windows (unlike the assumption this script started with) -- it writes
-# exactly the name given. Without the explicit .exe here, the build produced
-# a plain 'DDOGearsetOptimizer' file with no extension at all. -o must
-# include .exe explicitly on Windows.
-wails build -o DDOGearsetOptimizer.exe
+$WailsMeta = Get-Content "wails.json" -Raw | ConvertFrom-Json
+$AppVersion = if ($WailsMeta.info -and $WailsMeta.info.productVersion) { $WailsMeta.info.productVersion } else { $WailsMeta.version }
+if (-not $AppVersion) { $AppVersion = "0.6.1" }
+
+$Makensis = Get-Command makensis -ErrorAction SilentlyContinue
+$WailsArgs = @("build", "-o", "DDOGearsetOptimizer.exe", "-ldflags", "-X main.AppVersion=$AppVersion")
+if ($Makensis) {
+    $WailsArgs += "-nsis"
+    Write-Step "makensis found - building DDOGearsetOptimizer.exe + NSIS installer in one pass..."
+} else {
+    Write-Warn "makensis.exe not on PATH - building plain self-contained .exe only."
+}
+& wails @WailsArgs
 if ($LASTEXITCODE -ne 0) { Fail "wails build failed - see output above." }
 
 $BuiltPath = "build\bin\DDOGearsetOptimizer.exe"
@@ -314,24 +323,15 @@ if (-not (Test-Path $BuiltPath)) {
 }
 Write-Ok "wails build produced $BuiltPath"
 
-$Makensis = Get-Command makensis -ErrorAction SilentlyContinue
 $InstallerPath = $null
 if ($Makensis) {
-    Write-Step "makensis found - also building an NSIS installer..."
-    wails build -o DDOGearsetOptimizer.exe -nsis
-    if ($LASTEXITCODE -eq 0) {
-        $found = Get-ChildItem "build\bin" -Filter "*-installer.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
-        if ($found) {
-            $InstallerPath = $found.FullName
-            Write-Ok "NSIS installer built: $InstallerPath"
-        } else {
-            Write-Warn "wails build -nsis exited 0 but no *-installer.exe was found in build\bin - skipping it."
-        }
+    $found = Get-ChildItem "build\bin" -Filter "*-installer.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($found) {
+        $InstallerPath = $found.FullName
+        Write-Ok "NSIS installer built: $InstallerPath"
     } else {
-        Write-Warn "NSIS installer build failed (exit $LASTEXITCODE) - continuing with just the plain .exe."
+        Write-Warn "wails build -nsis exited 0 but no *-installer.exe was found in build\bin - skipping it."
     }
-} else {
-    Write-Warn "makensis.exe not on PATH (nsis package may need a new shell to register) - skipping the installer build. The plain .exe below is still fully self-contained."
 }
 
 # == 9. Copy into dist\windows-amd64\ - the "just copy and run" folder ======

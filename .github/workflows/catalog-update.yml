@@ -1,0 +1,95 @@
+name: Catalog OTA Update
+
+on:
+  schedule:
+    - cron: "0 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  check-ddobuilder:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: pip install -r python/requirements.txt pytest
+
+      - name: Fetch upstream DDOBuilderV2 main
+        id: upstream
+        run: |
+          cd data/ddobuilder
+          git fetch origin main
+          OLD_SHA="$(git rev-parse HEAD)"
+          NEW_SHA="$(git rev-parse origin/main)"
+          git checkout origin/main
+          echo "old=${OLD_SHA}" >> "$GITHUB_OUTPUT"
+          echo "new=${NEW_SHA}" >> "$GITHUB_OUTPUT"
+
+      - name: Run ETL (--strict)
+        id: etl
+        run: |
+          set +e
+          python -m etl --out /tmp/catalog.db --strict --compress gzip
+          RC=$?
+          set -e
+          echo "exit_code=${RC}" >> "$GITHUB_OUTPUT"
+          if [ "$RC" -ne 0 ] && [ "$RC" -ne 2 ]; then
+            exit "$RC"
+          fi
+
+      - name: Open drift PR if unresolved renames exist
+        if: steps.etl.outputs.exit_code == '2'
+        uses: peter-evans/create-pull-request@v7
+        with:
+          title: "chore(catalog): unresolved DDOBuilderV2 identity drift"
+          branch: catalog/drift-${{ steps.upstream.outputs.new }}
+          commit-message: "chore(catalog): track upstream DDOBuilderV2 drift report"
+          body: |
+            Upstream DDOBuilderV2 moved to `${{ steps.upstream.outputs.new }}` and introduced unresolved identity renames (`exit 2`).
+            Review `etl/drift/` and record confirmations in `etl/aliases.yaml`.
+
+      - name: Verify snapshot & solver against built catalog
+        if: steps.etl.outputs.exit_code == '0'
+        run: |
+          python scripts/parser_snapshot.py verify-catalog /tmp/catalog.db
+          DDO_CATALOG_DB=/tmp/catalog.db pytest python/tests -q
+
+      - name: Sign OTA manifest (when signing secret configured)
+        if: steps.etl.outputs.exit_code == '0' && env.DDO_CATALOG_SIGNING_KEY_HEX != ''
+        env:
+          DDO_CATALOG_SIGNING_KEY_HEX: ${{ secrets.DDO_CATALOG_SIGNING_KEY_HEX }}
+        run: |
+          python scripts/sign_catalog_manifest.py \
+            --catalog-gz /tmp/catalog.db.gz \
+            --meta /tmp/catalog.meta.json \
+            --download-url "https://github.com/${{ github.repository }}/releases/download/catalog-latest/catalog.db.gz" \
+            --out-manifest /tmp/manifest.json
+
+      - name: Stage updated bundled catalog metadata
+        if: steps.etl.outputs.exit_code == '0'
+        run: |
+          cp /tmp/catalog.db.gz bundled/darwin-arm64/catalog.db.gz
+          cp /tmp/catalog.meta.json bundled/darwin-arm64/catalog.meta.json
+          cp /tmp/catalog.db.gz bundled/windows-amd64/catalog.db.gz
+          cp /tmp/catalog.meta.json bundled/windows-amd64/catalog.meta.json
+
+      - name: Upload OTA catalog artifacts
+        if: steps.etl.outputs.exit_code == '0'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ota-catalog
+          path: |
+            /tmp/catalog.db.gz
+            /tmp/catalog.meta.json
+            /tmp/manifest.json*
+          if-no-files-found: ignore

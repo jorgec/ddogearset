@@ -20,7 +20,8 @@ from .walk import Corpus
 
 import sys as _sys
 from pathlib import Path as _Path
-_sys.path.insert(0, str(_Path(__file__).resolve().parent.parent / "python"))
+if not getattr(_sys, "frozen", False):
+    _sys.path.insert(0, str(_Path(__file__).resolve().parent.parent / "python"))
 from rules.constants import PROC_BONUS_TYPE  # noqa: E402
 
 # Mirrors rules.provenance.RAID_UPGRADE_TIER_PREFIXES — duplicated rather than
@@ -141,7 +142,11 @@ def transform(corpus: Corpus, registry: Registry, *, built_at: str,
         one new loop here — not a schema migration.
         """
         for ordinal, entry in enumerate(buffs):
-            _display, bonus_type, value, raw_pair = entry
+            if len(entry) >= 5:
+                _display, bonus_type, value, raw_pair, is_rare = entry[:5]
+            else:
+                _display, bonus_type, value, raw_pair = entry[:4]
+                is_rare = False
             raw_type, raw_target = raw_pair
             eff_uuid = _mint_effect_uuid(source_uuid, ordinal)
             r.effects.append({
@@ -150,6 +155,7 @@ def transform(corpus: Corpus, registry: Registry, *, built_at: str,
                 "ordinal": ordinal,
                 "bonus_type": bonus_type,
                 "value": value,
+                "is_rare": bool(is_rare),
                 "is_proc": bonus_type == PROC_BONUS_TYPE,
             })
             r.effect_targets.append({

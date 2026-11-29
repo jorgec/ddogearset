@@ -22,9 +22,14 @@ from __future__ import annotations
 
 import argparse
 import datetime as _datetime
+import gzip
 import hashlib
+import json
+import os
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 from typing import Optional
@@ -33,7 +38,7 @@ from . import ETL_VERSION, MIN_APP_VERSION
 from .aliases import AliasError, load_aliases
 from .drift import render_report
 from .identity import NAMESPACES, Registry
-from .load import _content_hash, build_catalog
+from .load import SCHEMA_VERSION, _content_hash, _registry_hash, build_catalog
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -131,10 +136,51 @@ def _source_file_count(source: Path) -> int:
                if p.is_file() and p.suffix.lower() in (".xml", ".item"))
 
 
+def _meta_json_path(out_path: Path) -> Path:
+    return out_path.parent / "catalog.meta.json"
+
+
+def _write_json_atomic(path: Path, obj: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), suffix=".json.tmp")
+    os.close(fd)
+    tmp_path = Path(tmp_name)
+    try:
+        tmp_path.write_text(json.dumps(obj, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        os.replace(str(tmp_path), str(path))
+    finally:
+        if tmp_path.exists():
+            tmp_path.unlink()
+
+
+def _gzip_atomic(src_path: Path, dst_path: Path) -> None:
+    dst_path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=str(dst_path.parent), suffix=".gz.tmp")
+    os.close(fd)
+    tmp_path = Path(tmp_name)
+    try:
+        with open(src_path, "rb") as src, gzip.open(tmp_path, "wb", compresslevel=9) as dst:
+            shutil.copyfileobj(src, dst)
+        os.replace(str(tmp_path), str(dst_path))
+    finally:
+        if tmp_path.exists():
+            tmp_path.unlink()
+
+
 def _read_existing_catalog_meta(out_path: Path):
-    """(catalog_version, content_hash) of a catalog already at `out_path`, or
-    None. Any failure to read one is treated as 'no previous catalog' — this
-    only feeds the version default, which `--catalog-version` overrides."""
+    """(catalog_version, content_hash) of a catalog already at `out_path` or its
+    sibling `catalog.meta.json`, or None. Reading `catalog.meta.json` first keeps
+    version continuity when uncompressed `.db` files are pruned after gzip."""
+    meta_path = _meta_json_path(out_path)
+    if meta_path.exists():
+        try:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            ver = meta.get("catalog_version")
+            ch = meta.get("content_hash")
+            if isinstance(ver, int) and isinstance(ch, str):
+                return (ver, ch)
+        except Exception:
+            pass
     if not out_path.exists():
         return None
     import sqlite3
@@ -197,6 +243,10 @@ def build_parser() -> argparse.ArgumentParser:
                    help="where to write the drift report "
                         f"(default: {DEFAULT_DRIFT_DIR}/<commit>.md, written "
                         "only when there is drift to report)")
+    p.add_argument("--drift-dir", default=str(DEFAULT_DRIFT_DIR),
+                   help="directory for drift reports when --drift-report is unset (empty to skip)")
+    p.add_argument("--seed-from-catalog", type=Path, default=None,
+                   help="existing catalog DB (.db or .db.gz) used to seed --registry when absent")
     p.add_argument("--catalog-version", type=int, default=None,
                    help="explicit catalog_version (default: carry the previous "
                         "one forward, +1 when the content changed)")
@@ -214,6 +264,11 @@ def build_parser() -> argparse.ArgumentParser:
                         "Required when --registry does not exist, because "
                         "silently minting a fresh one would issue brand-new "
                         "UUIDs for every entity and orphan every saved gearset")
+    p.add_argument("--compress", choices=["none", "gzip"], default="none",
+                   help="also write compressed `<out>.gz` and sibling `catalog.meta.json`")
+    p.add_argument("--remove-uncompressed", action="store_true",
+                   help="remove the uncompressed `--out` SQLite file after compression "
+                        "(used when preparing bundled assets)")
     return p
 
 
@@ -234,6 +289,12 @@ def main(argv=None) -> int:
              "       fetches it and it is not needed to RUN anything — only to\n"
              "       build a catalog. Point --source elsewhere to use another copy.")
         return EXIT_FAILURE
+
+    if (not args.registry.exists()
+            and args.seed_from_catalog is not None
+            and args.seed_from_catalog.exists()):
+        _log(f"   seeding registry from {args.seed_from_catalog}...")
+        Registry.seed_from_catalog(args.seed_from_catalog, args.registry)
 
     if not args.registry.exists() and not args.init_registry:
         _log(f"error: no identity registry at {args.registry}.\n"
@@ -314,7 +375,12 @@ def main(argv=None) -> int:
     has_drift = bool(registry.unresolved or registry.auto_resolutions
                      or result.data_ambiguities)
     if drift_path is None and has_drift:
-        drift_path = DEFAULT_DRIFT_DIR / f"{commit}.md"
+        drift_dir_str = (args.drift_dir or "").strip()
+        if drift_dir_str:
+            drift_dir = Path(drift_dir_str)
+            probe_dir = drift_dir if drift_dir.exists() else drift_dir.parent
+            if probe_dir.exists() and os.access(probe_dir, os.W_OK):
+                drift_path = drift_dir / f"{commit}.md"
     if drift_path is not None:
         report = render_report(registry, commit=commit, built_at=built_at,
                                source_dir=str(source), strict=args.strict,
@@ -342,8 +408,9 @@ def main(argv=None) -> int:
         _log("   Proceeding anyway (no --strict): these mint new identities. "
              "Anything saved against the old ones stops resolving.")
 
+    content_hash = _content_hash(result)
     catalog_version = _resolve_catalog_version(
-        args.out, _content_hash(result), args.catalog_version)
+        args.out, content_hash, args.catalog_version)
 
     # Save the registry BEFORE Load, not after: build_catalog hashes the
     # registry FILE into catalog_meta.identity_registry_hash, so a save that
@@ -359,10 +426,35 @@ def main(argv=None) -> int:
                   source_file_count=file_count,
                   min_app_version=args.min_app_version,
                   catalog_version=catalog_version, built_at=built_at,
-                  ddobuilder_version=ddobuilder_version)
+                  ddobuilder_version=ddobuilder_version,
+                  registry_lineage_id=registry.lineage_id)
 
     size_mb = args.out.stat().st_size / 1024 / 1024
     _log(f"   wrote {args.out} ({size_mb:.1f} MB) in {time.time() - started:.1f}s")
+
+    if args.compress == "gzip":
+        meta_obj = {
+            "schema_version": SCHEMA_VERSION,
+            "catalog_version": catalog_version,
+            "built_at": built_at,
+            "ddobuilder_commit": commit,
+            "etl_version": ETL_VERSION,
+            "source_file_count": file_count,
+            "min_app_version": args.min_app_version,
+            "content_hash": content_hash,
+            "identity_registry_hash": _registry_hash(args.registry),
+            "ddobuilder_version": ddobuilder_version,
+            "registry_lineage_id": registry.lineage_id,
+        }
+        meta_path = _meta_json_path(args.out)
+        _write_json_atomic(meta_path, meta_obj)
+        gz_path = Path(str(args.out) + ".gz")
+        _gzip_atomic(args.out, gz_path)
+        gz_mb = gz_path.stat().st_size / 1024 / 1024
+        _log(f"   compressed {gz_path} ({gz_mb:.2f} MB) + {meta_path}")
+        if args.remove_uncompressed and args.out.exists():
+            args.out.unlink()
+            _log(f"   removed uncompressed {args.out}")
     return 0
 
 

@@ -26,7 +26,8 @@ from typing import Dict, Iterable, Optional, Tuple
 
 import sys as _sys
 from pathlib import Path as _Path
-_sys.path.insert(0, str(_Path(__file__).resolve().parent.parent / "python"))
+if not getattr(_sys, "frozen", False):
+    _sys.path.insert(0, str(_Path(__file__).resolve().parent.parent / "python"))
 
 from rules.constants import WEAPON_BASE_STATS  # noqa: E402
 

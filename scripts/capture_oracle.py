@@ -224,10 +224,13 @@ def main():
     # entirely, which left this script silently unable to capture anything —
     # every run failed with "Catalog not found" and, before the guard below
     # existed, wrote that failure over the fixture it was replaying.
-    catalog = Path(os.environ.get("DDO_CATALOG_DB") or (bundle / "catalog.db"))
-    if not catalog.exists():
-        sys.exit(f"no catalog at {catalog}; build one with `python -m etl` "
+    sys.path.insert(0, str(REPO / "python"))
+    import catalog_source
+    resolved = catalog_source.resolve_catalog_file([bundle / "catalog.db"])
+    if not resolved:
+        sys.exit(f"no catalog at {bundle / 'catalog.db'}(.gz); build one with `python -m etl` "
                  "or set DDO_CATALOG_DB")
+    catalog = Path(resolved)
     env["DDO_CATALOG_DB"] = str(catalog.resolve())
     if (bundle / "glpsol").exists():
         env["GLPSOL_PATH"] = str(bundle / "glpsol")

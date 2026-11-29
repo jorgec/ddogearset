@@ -95,12 +95,20 @@ for platform_dir in "${PLATFORM_DIRS[@]}"; do
     if [ -n "$bundle_newest" ] && [ -n "$dist_newest" ] && \
        [ "$bundle_newest" -gt "$dist_newest" ]; then
         echo "error: ${bundle_dir}/ is newer than ${platform_dir}/ — the build in" >&2
-        echo "       dist/ predates the current bundle (solver, glpsol or catalog.db)" >&2
+        echo "       dist/ predates the current bundle (libhighs or catalog.db)" >&2
         echo "       and would ship stale data. Re-run the build script for ${platform}." >&2
         exit 1
     fi
 
-    if [ -f "${bundle_dir}/catalog.db" ] && command -v python3 >/dev/null 2>&1; then
+    if [ -f "${bundle_dir}/catalog.meta.json" ] && command -v python3 >/dev/null 2>&1; then
+        python3 - "$platform" "${bundle_dir}/catalog.meta.json" <<'PY'
+import json, sys
+platform, path = sys.argv[1], sys.argv[2]
+with open(path) as f:
+    meta = json.load(f)
+print(f"   {platform}: catalog v{meta.get('catalog_version')} (schema {meta.get('schema_version')}), built {meta.get('built_at')}, data {meta.get('ddobuilder_commit')}")
+PY
+    elif [ -f "${bundle_dir}/catalog.db" ] && command -v python3 >/dev/null 2>&1; then
         python3 - "$platform" "${bundle_dir}/catalog.db" <<'PY'
 import sqlite3, sys
 platform, path = sys.argv[1], sys.argv[2]

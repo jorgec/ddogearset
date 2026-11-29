@@ -40,25 +40,29 @@ func sampleCatalog(t *testing.T) catalogSamples {
 
 	a := NewApp()
 	a.loadCaches("Cached")
+	snap := a.catalog.Load()
+	if snap == nil {
+		t.Fatal("snapshot is nil after loadCaches")
+	}
 
 	var s catalogSamples
-	for _, it := range a.itemsCache {
+	for _, it := range snap.Items {
 		if len(it.EquipmentSlot.Slots) > 0 && it.Name != "" {
 			s.itemName, s.itemSlot, s.itemLevel = it.Name, it.EquipmentSlot.Slots[0].Local, it.MinLevel
 			break
 		}
 	}
-	for _, aug := range a.augmentsCache {
+	for _, aug := range snap.Augments {
 		if len(aug.Types) > 0 && aug.Name != "" {
 			s.augName, s.augType, s.augLevel = aug.Name, aug.Types[0], aug.MinLevel
 			break
 		}
 	}
-	if len(a.filigreesCache) > 0 {
-		s.filName = a.filigreesCache[0].Name
+	if len(snap.Filigrees) > 0 {
+		s.filName = snap.Filigrees[0].Name
 	}
-	if len(a.setBonusCache) > 0 {
-		s.setName = a.setBonusCache[0].Type
+	if len(snap.SetBonuses) > 0 {
+		s.setName = snap.SetBonuses[0].Type
 	}
 
 	if s.itemName == "" || s.augName == "" || s.filName == "" || s.setName == "" {
@@ -151,6 +155,8 @@ func TestCatalogReaders_NoRaceWithCacheLoad(t *testing.T) {
 		func() { a.GetAvailableFiligrees("spell") },
 		func() { a.GetFiligreeByName("Anything") },
 		func() { a.GetSetBonus("Anything") },
+		func() { a.GetCatalogPacks() },
+		func() { a.GetCatalogRaids() },
 		func() { a.GetSystemLogs() },
 	}
 

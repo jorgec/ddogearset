@@ -1,12 +1,15 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"goGearset/internal/appdb"
 )
@@ -21,13 +24,7 @@ func newTestApp(t *testing.T) *App {
 	t.Setenv("DDO_APP_DB", filepath.Join(dir, "app.db"))
 	t.Setenv("DDO_GEARSET_DIR", filepath.Join(dir, "gearsets"))
 
-	catalogFile := "bundled/darwin-arm64/catalog.db"
-	if p := os.Getenv(catalogEnvVar); p != "" {
-		catalogFile = p
-	}
-	if _, err := os.Stat(catalogFile); err != nil {
-		t.Skipf("no catalog at %s", catalogFile)
-	}
+	catalogFile := testCatalogPath(t)
 
 	app := NewApp()
 	app.catalogDBPath = catalogFile
@@ -245,17 +242,16 @@ func TestSaveFailsLoudlyWithoutUserData(t *testing.T) {
 	// Silently exporting a file while failing to persist would look identical
 	// in the UI and lose the build on the next launch.
 	app := NewApp()
-	app.catalogDBPath = "bundled/darwin-arm64/catalog.db"
+	app.catalogDBPath = testCatalogPath(t)
 	if _, err := app.SaveGearset(samplePayload(), ResultPayload{Success: true}); err == nil {
 		t.Error("SaveGearset succeeded with no app.db open")
 	}
 }
 
 func TestSolverRunsOutsideTheWorkingDirectory(t *testing.T) {
-	// solver.py writes gearset_output.txt relative to ITS working directory,
-	// which it inherits from this process — the same defect SaveGearset had.
-	// Asserted on the command rather than by running a solve, because a real
-	// solve takes tens of seconds and this is a one-line property.
+	// solver.py writes gearset_output.txt and solver_progress.log relative to
+	// its working directory / DDO_SOLVER_LOG_DIR. Each invocation receives a
+	// dedicated scratch directory outside CWD.
 	app := newTestApp(t)
 	if err := app.extractSolver(); err != nil {
 		t.Skipf("no bundled solver to run: %v", err)
@@ -265,20 +261,28 @@ func TestSolverRunsOutsideTheWorkingDirectory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir, err := userDataDir()
-	if err != nil {
-		t.Fatal(err)
+	scratch1 := t.TempDir()
+	scratch2 := t.TempDir()
+	cmd1 := app.solverCommandContext(context.Background(), filepath.Join(scratch1, "payload.json"), scratch1)
+	cmd2 := app.solverCommandContext(context.Background(), filepath.Join(scratch2, "payload.json"), scratch2)
+	if cmd1.Dir == "" {
+		t.Fatal("the solver inherits this process's working directory")
 	}
-	cmd := app.solverCommand("payload.json")
-	if cmd.Dir == "" {
-		t.Fatal("the solver inherits this process's working directory; " +
-			"a packaged .app cannot write there")
+	if cmd1.Dir == cwd {
+		t.Errorf("solver working directory = %s, the process's own", cmd1.Dir)
 	}
-	if cmd.Dir == cwd {
-		t.Errorf("solver working directory = %s, the process's own", cmd.Dir)
+	if cmd1.Dir != scratch1 || cmd2.Dir != scratch2 || cmd1.Dir == cmd2.Dir {
+		t.Errorf("solver scratch dirs = (%q, %q), want distinct (%q, %q)", cmd1.Dir, cmd2.Dir, scratch1, scratch2)
 	}
-	if cmd.Dir != dir {
-		t.Errorf("solver working directory = %s, want the user data directory %s", cmd.Dir, dir)
+	hasLogDir := false
+	for _, kv := range cmd1.Env {
+		if kv == "DDO_SOLVER_LOG_DIR="+scratch1 {
+			hasLogDir = true
+			break
+		}
+	}
+	if !hasLogDir {
+		t.Errorf("expected DDO_SOLVER_LOG_DIR=%s in solver env", scratch1)
 	}
 }
 
@@ -403,10 +407,11 @@ func TestRecalculationRequestCannotCarryARestriction(t *testing.T) {
 	// to strip one on the way through — a field removed in transit is a field
 	// somebody re-adds later.
 	forbidden := []string{
-		"ArmorRestriction", "ExcludedPacks", "OwnedItemNames", "RaidItemLimit",
+		"ArmorRestriction", "ExcludedPacks", "ExcludedItems", "OwnedItemNames", "RaidItemLimit",
 		"WeaponStyle", "OffhandStyle", "WeaponDamageType",
 		"ReservedMinorArtifactSlot", "CasterRestrictWeaponFamilies",
 		"ExcludeGemOfManyFacets", "IsDinoArtifact", "MaxSearchTime",
+		"TopK", "DiversityMinDiff", "CompareParadigms", "RaidSelections",
 	}
 	typ := reflect.TypeOf(RecalculationRequest{})
 	for _, name := range forbidden {
@@ -429,6 +434,7 @@ func TestNarrowingDropsRestrictionsAndKeepsTheGearset(t *testing.T) {
 	full := samplePayload()
 	full.ArmorRestriction = "Light"
 	full.ExcludedPacks = []string{"Some Pack"}
+	full.ExcludedItems = []string{"Some Item"}
 
 	narrowed := RecalculationRequestFrom(full)
 	if narrowed.GearsetName != full.GearsetName ||
@@ -448,8 +454,9 @@ func TestNarrowingDropsRestrictionsAndKeepsTheGearset(t *testing.T) {
 	if err := json.Unmarshal(raw, &onTheWire); err != nil {
 		t.Fatal(err)
 	}
-	for _, field := range []string{"armor_restriction", "excluded_packs",
-		"owned_item_names", "raid_item_limit", "weapon_style", "max_search_time"} {
+	for _, field := range []string{"armor_restriction", "excluded_packs", "excluded_items",
+		"owned_item_names", "raid_item_limit", "weapon_style", "max_search_time",
+		"top_k", "diversity_min_diff", "compare_paradigms", "raid_selections"} {
 		if _, present := onTheWire[field]; present {
 			t.Errorf("%q reached the wire in a recalculation request", field)
 		}
@@ -623,4 +630,261 @@ func TestRunHistoryRecordsEffectsFromARealResult(t *testing.T) {
 		t.Error("the run recorded no effects; runOutcomeFrom is not seeing the result's detail")
 	}
 	t.Logf("recorded %d effect rows from a real recalculation", effects)
+}
+
+func TestExcludedItemsRoundTrip(t *testing.T) {
+	app := newTestApp(t)
+	payload := samplePayload()
+	payload.ExcludedItems = []string{"Legendary Downcast Vest", "Legendary Lamordian Bowler"}
+
+	if _, err := app.SaveGearset(payload, ResultPayload{Success: true}); err != nil {
+		t.Fatalf("SaveGearset: %v", err)
+	}
+	buildUUID := app.BuildIDForCurrentConfig(payload.GearsetName)
+	loaded, err := app.LoadBuild(buildUUID)
+	if err != nil {
+		t.Fatalf("LoadBuild: %v", err)
+	}
+	if !reflect.DeepEqual(loaded.Config.ExcludedItems, []string{"Legendary Downcast Vest", "Legendary Lamordian Bowler"}) {
+		t.Errorf("ExcludedItems = %v, want sorted round-tripped list", loaded.Config.ExcludedItems)
+	}
+}
+
+func TestIsWeapon2LockedMatchesSolver(t *testing.T) {
+	cases := []struct {
+		name string
+		cfg  OptimizationPayload
+		want bool
+	}{
+		{"tank never locks", OptimizationPayload{BuildType: "Tank", WeaponStyle: "Two Handed Fighting"}, false},
+		{"quarterstaff", OptimizationPayload{BuildType: "Caster", WeaponStyle: "Quarterstaff"}, true},
+		{"two-handed weapon", OptimizationPayload{BuildType: "Caster", WeaponStyle: "Two-Handed Weapon"}, true},
+		{"repeating crossbow no runearm", OptimizationPayload{BuildType: "Ranged", WeaponStyle: "Repeating Crossbow", RunearmUse: false}, true},
+		{"repeating crossbow with runearm", OptimizationPayload{BuildType: "Ranged", WeaponStyle: "Repeating Crossbow", RunearmUse: true}, false},
+		{"great crossbow no runearm", OptimizationPayload{BuildType: "Ranged", WeaponStyle: "Great Crossbow", RunearmUse: false}, true},
+		{"dual crossbow with runearm", OptimizationPayload{BuildType: "Ranged", WeaponStyle: "Dual Crossbow", RunearmUse: true}, false},
+		{"swf swashbuckling", OptimizationPayload{BuildType: "Melee", WeaponStyle: "Single Weapon Fighting", Swashbuckling: true, OffhandStyle: "Empty"}, false},
+		{"swf empty offhand", OptimizationPayload{BuildType: "Melee", WeaponStyle: "Single Weapon Fighting", OffhandStyle: "Empty"}, true},
+	}
+	for _, tc := range cases {
+		if got := isWeapon2Locked(tc.cfg); got != tc.want {
+			t.Errorf("%s: isWeapon2Locked = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestTrovePersistenceAndCaseInsensitiveMatch(t *testing.T) {
+	app := newTestApp(t)
+	app.loadCaches("Cached")
+
+	csvPath := filepath.Join(t.TempDir(), "TroveExport.Inventory.csv")
+	csvBody := "Character,Location,Name,Binding\n" +
+		"Main,Inventory,legendary lamordian bowler,BtA\n" +
+		"Banker,Bank,Topaz of Transmuted Power,BtA\n"
+	if err := os.WriteFile(csvPath, []byte(csvBody), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	res := app.LoadTroveFromPath(csvPath)
+	if !res.Success {
+		t.Fatalf("LoadTroveFromPath failed: %s", res.ErrorMessage)
+	}
+	if len(res.Items) != 1 || res.Items[0].Name != "Legendary Lamordian Bowler" {
+		t.Fatalf("expected case-insensitive item match, got %+v", res.Items)
+	}
+
+	// Open a fresh App pointing at the same app.db + catalog and verify hydration.
+	app2 := NewApp()
+	app2.catalogDBPath = app.catalogDBPath
+	if err := app2.ensureAppDB(); err != nil {
+		t.Fatalf("app2.ensureAppDB: %v", err)
+	}
+	defer app2.appDB.Close()
+	app2.loadCaches("Cached")
+
+	persisted := app2.GetPersistedTrove()
+	if !persisted.Success || persisted.FileName != "TroveExport.Inventory.csv" || len(persisted.Items) != 1 {
+		t.Fatalf("GetPersistedTrove = %+v", persisted)
+	}
+	if err := app2.ClearPersistedTrove(); err != nil {
+		t.Fatalf("ClearPersistedTrove: %v", err)
+	}
+	afterClear := app2.GetPersistedTrove()
+	if afterClear.Success {
+		t.Errorf("expected Success=false after ClearPersistedTrove, got %+v", afterClear)
+	}
+}
+
+func TestRaidSelectionsRoundTripAndNonMutatingExpansion(t *testing.T) {
+	app := newTestApp(t)
+	app.loadCaches("Cached")
+	snap := app.catalog.Load()
+	if snap == nil || len(snap.Raids) == 0 {
+		t.Fatal("expected loaded catalog raids")
+	}
+
+	targetRaid := snap.Raids[0]
+	if len(targetRaid.Items) < 2 {
+		t.Skip("first raid group has <2 items")
+	}
+	kept := targetRaid.Items[0].Name
+	excludedWant := targetRaid.Items[1].Name
+
+	payload := samplePayload()
+	payload.ExcludedItems = []string{"Manual Excluded Item"}
+	payload.RaidSelections = map[string]RaidSelectionRule{
+		targetRaid.Name: {Mode: "choose", Items: []string{kept}},
+	}
+
+	if _, err := app.SaveGearset(payload, ResultPayload{Success: true}); err != nil {
+		t.Fatalf("SaveGearset: %v", err)
+	}
+	loaded, err := app.LoadBuild(app.BuildIDForCurrentConfig(payload.GearsetName))
+	if err != nil {
+		t.Fatalf("LoadBuild: %v", err)
+	}
+	if !reflect.DeepEqual(loaded.Config.ExcludedItems, []string{"Manual Excluded Item"}) {
+		t.Errorf("saved ExcludedItems polluted by raid expansion: %v", loaded.Config.ExcludedItems)
+	}
+	rule, ok := loaded.Config.RaidSelections[targetRaid.Name]
+	if !ok || rule.Mode != "choose" || !reflect.DeepEqual(rule.Items, []string{kept}) {
+		t.Errorf("loaded RaidSelections[%q] = %+v", targetRaid.Name, rule)
+	}
+
+	expanded := app.withExpandedRaidExclusions(payload)
+	if !reflect.DeepEqual(payload.ExcludedItems, []string{"Manual Excluded Item"}) {
+		t.Errorf("withExpandedRaidExclusions mutated input slice: %v", payload.ExcludedItems)
+	}
+	hasKept, hasExcluded, hasManual := false, false, false
+	for _, n := range expanded.ExcludedItems {
+		if n == kept {
+			hasKept = true
+		}
+		if n == excludedWant {
+			hasExcluded = true
+		}
+		if n == "Manual Excluded Item" {
+			hasManual = true
+		}
+	}
+	if !hasManual || !hasExcluded {
+		t.Errorf("expanded.ExcludedItems missing expected entries: %v", expanded.ExcludedItems)
+	}
+	_ = hasKept // may be allowed unless in another excluded raid
+}
+
+func TestCancelOptimizationTerminatesActiveSolver(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script dummy solver only runs on POSIX")
+	}
+	dir := t.TempDir()
+	dummySolver := filepath.Join(dir, "dummy_solver.sh")
+	if err := os.WriteFile(dummySolver, []byte("#!/bin/sh\necho starting\nsleep 30\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	app := NewApp()
+	app.stateMu.Lock()
+	app.solverDir = dir
+	app.solverPath = dummySolver
+	app.glpsolPath = dummySolver
+	app.stateMu.Unlock()
+
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := app.runSolverContext(app.baseContext(), map[string]string{"mode": "optimize"}, true)
+		errCh <- err
+	}()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for !app.CancelOptimization() {
+		if time.Now().After(deadline) {
+			t.Fatal("active solver never registered before timeout")
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	select {
+	case err := <-errCh:
+		if err == nil || !strings.Contains(err.Error(), "cancelled") {
+			t.Fatalf("expected cancellation error, got %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("cancelled solver did not terminate within 5s")
+	}
+}
+
+func TestP3WireContractsAndSwapSetRPC(t *testing.T) {
+	app := newTestApp(t)
+	zero := 0
+	floor := 30
+	payload := samplePayload()
+	payload.StatPriorities = []StatPriorityEntry{
+		{Stat: "Force Spell Power", Tier: 1, MinFloor: &floor},
+	}
+	payload.ArmorRestrictions = []string{"Cloth"}
+	payload.MaxASF = &zero
+	payload.RequireCentered = true
+	payload.OwnedPreferenceMode = "prefer"
+	payload.UnownedItemPenalty = 0.5
+	payload.RaidItemPenalty = 0.75
+	payload.EnableSetAugments = true
+	payload.EnableInlineAugments = true
+	payload.PreventAugmentMLBump = true
+	payload.BaselineBonuses = []BaselineBonus{
+		{Stat: "Force Spell Power", BonusType: "Equipment", Value: 150, Source: "Enhancement Tree"},
+	}
+
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"max_asf":0`) {
+		t.Fatalf("expected explicit max_asf:0 in marshaled payload, got: %s", raw)
+	}
+	rec := RecalculationRequestFrom(payload)
+	if len(rec.BaselineBonuses) != 1 || rec.BaselineBonuses[0].Value != 150 {
+		t.Fatalf("RecalculationRequestFrom failed to preserve BaselineBonuses: %+v", rec)
+	}
+
+	if _, err := app.SaveGearset(payload, ResultPayload{Success: true}); err != nil {
+		t.Fatalf("SaveGearset P3 payload: %v", err)
+	}
+	loaded, err := app.LoadBuild(app.BuildIDForCurrentConfig(payload.GearsetName))
+	if err != nil {
+		t.Fatalf("LoadBuild: %v", err)
+	}
+	if loaded.Config.MaxASF == nil || *loaded.Config.MaxASF != 0 {
+		t.Fatalf("loaded MaxASF = %v, want *0", loaded.Config.MaxASF)
+	}
+	if loaded.Config.StatPriorities[0].MinFloor == nil || *loaded.Config.StatPriorities[0].MinFloor != 30 {
+		t.Fatalf("loaded MinFloor = %v, want 30", loaded.Config.StatPriorities[0].MinFloor)
+	}
+	if len(loaded.Config.BaselineBonuses) != 1 || loaded.Config.BaselineBonuses[0].Stat != "Force Spell Power" {
+		t.Fatalf("loaded BaselineBonuses = %+v", loaded.Config.BaselineBonuses)
+	}
+
+	if runtime.GOOS == "windows" {
+		return
+	}
+	if err := app.extractSolver(); err != nil {
+		t.Fatalf("extractSolver: %v", err)
+	}
+
+	swapRes, err := app.OptimizeSwapSet(SwapSetPayload{
+		OptimizationPayload: payload,
+		BaseEquipped:        map[string]string{"Helmet": "Legendary Lamordian Bowler"},
+		SwapSlots:           []string{"Boots", "Cloak"},
+		MaxSwappedSlots:     1,
+		PreserveCoreSets:    true,
+	})
+	if err != nil || !swapRes.Success {
+		t.Fatalf("OptimizeSwapSet failed: res=%+v err=%v", swapRes, err)
+	}
+	if len(swapRes.GearSet) == 0 {
+		t.Fatalf("expected non-empty GearSet from OptimizeSwapSet, got %+v", swapRes.GearSet)
+	}
+	if swapRes.GearSet["Helmet"] != "Legendary Lamordian Bowler" {
+		t.Errorf("expected locked Helmet to stay Legendary Lamordian Bowler, got %v", swapRes.GearSet["Helmet"])
+	}
 }

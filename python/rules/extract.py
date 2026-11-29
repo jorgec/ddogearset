@@ -46,6 +46,7 @@ from .constants import (
 from .naming import (
     _is_proc_presence_flag_type,
     _proc_priority_match,
+    normalize_all_stat_names,
     normalize_stat_name,
     strip_cap_suffix,
 )
@@ -54,6 +55,88 @@ from .provenance import (
     _is_craftable_family_weapon,
     _resolve_is_raid,
 )
+
+
+_BONUS_TYPE_CANONICAL = {
+    'resistance': 'Resistance',
+}
+
+
+def _canonical_bonus_type(bonus_type):
+    if not bonus_type:
+        return bonus_type
+    cleaned = bonus_type.strip()
+    return _BONUS_TYPE_CANONICAL.get(cleaned.lower(), cleaned)
+
+
+# Second-value buffs (<Value2>) where DDOBuilderV2 packs two distinct stats into
+# one <Buff> node (Speed/Deception/Sneak Attack/Riposte).
+VALUE2_BUFF_MAP = {
+    'speed': ('Weapon_Alacrity', 'All'),
+    'speedromannumeral': ('Weapon_Alacrity', 'All'),
+    'deception': ('SneakAttackDamage', None),
+    'sneak attack': ('SneakAttackDamage', None),
+    'riposte': ('SaveBonus', 'All'),
+}
+
+
+STANDARD_SLOT_COMPAT = {
+    'colorless': frozenset({'colorless', 'red', 'blue', 'yellow', 'green', 'orange', 'purple'}),
+    'red': frozenset({'red', 'orange', 'purple'}),
+    'blue': frozenset({'blue', 'green', 'purple'}),
+    'yellow': frozenset({'yellow', 'green', 'orange'}),
+}
+
+ICONIC_LOW_ML_AUGMENTS = frozenset({
+    "the master's gift",
+    "globe of true imperial blood",
+    "draconic soul gem",
+    "ruby of adamantine",
+    "ruby of byeshk",
+    "ruby of cold iron",
+    "ruby of good",
+    "ruby of metalline",
+    "ruby of silver",
+})
+
+EXEMPT_AUGMENT_TYPE_PREFIXES = (
+    'greensteel',
+    'deck curse',
+    'equipment tier',
+    'accessory ',
+    'slavelords',
+    'sovereign rune',
+)
+
+EXEMPT_AUGMENT_BONUS_TYPES = frozenset({
+    'festive',
+    'exceptional',
+    'vitality',
+    'luck',
+    'morale',
+    'alchemical',
+    'proc',
+    'stacking',
+})
+
+
+def is_min_ml_exempt_augment(name, aug_types, buffs=None):
+    """Exempt iconic utility/unique-bonus/crafting augments from min_ml = max_ml - 10."""
+    if (name or '').strip().lower() in ICONIC_LOW_ML_AUGMENTS:
+        return True
+    if isinstance(aug_types, str):
+        types_iter = (aug_types,)
+    else:
+        types_iter = aug_types or ()
+    for t in types_iter:
+        tl = (t or '').strip().lower()
+        if any(tl.startswith(prefix) for prefix in EXEMPT_AUGMENT_TYPE_PREFIXES):
+            return True
+    for b in buffs or ():
+        bt = (b[1] if len(b) > 1 else '') or ''
+        if bt.strip().lower() in EXEMPT_AUGMENT_BONUS_TYPES:
+            return True
+    return False
 
 
 # CORRECTION (confirmed by a real DDO player, superseding an earlier wrong
@@ -81,35 +164,25 @@ COLORLESS_AUGMENT_NAME_PATTERN = re.compile(
 
 
 def augment_fits_slot(aug_type, slot_color, aug_name=None):
-    """A 'Colorless' slot accepts an augment ONLY if its name matches
-    COLORLESS_AUGMENT_NAME_PATTERN (see above) or, defensively, if it is
-    ever literally typed "Colorless" in the data (true of none today, but
-    cheap to also honor in case that ever changes). Every other slot family,
-    including Colorless for any other augment, requires an EXACT type
-    match — no substring fallback.
+    """DDO augment slot compatibility across single/multi-<Type> augments and standard colors."""
+    slot_lower = (slot_color or '').strip().lower()
+    if isinstance(aug_type, (list, tuple, set, frozenset)):
+        types_lower = {str(t).strip().lower() for t in aug_type if t and str(t).strip()}
+    else:
+        t = (aug_type or '').strip().lower()
+        types_lower = {t} if t else set()
 
-    A substring fallback (`slot_color in aug_type`) used to sit here and was
-    removed after a real-data audit of the full DDOBuilderV2 corpus (194 item
-    slot types x 168 augment types) found 34 false-positive pairs it let
-    through, e.g. a plain "Red" slot accepting the unrelated augment
-    "Incredible Potential" (because "red" is a substring of "incREDible"), a
-    plain "Green" slot accepting any Greensteel Weapon Tier augment, and
-    heroic-tier slots (e.g. "Alchemical Tier 1") accepting their Legendary-
-    tier counterparts ("Legendary Alchemical Tier 1") across a tier boundary
-    that should never cross. Every one of those 34 pairs was a bug, not a
-    legitimate match the substring rule was relied on for — of the 193 real
-    non-Colorless slot types, the 70 with no exact-match augment counterpart
-    at all (Cannith crafting prefix/suffix/extra, Set Bonus, Upgrade, Variant,
-    etc.) got zero matches under the substring rule too, confirming those
-    slot families are resolved through a different mechanism entirely, not
-    this general augment-fitting path."""
-    slot_color = (slot_color or '').lower()
-    aug_type = (aug_type or '').lower()
-    if slot_color == 'colorless':
-        if aug_type == 'colorless':
+    if slot_lower == 'colorless':
+        if 'colorless' in types_lower:
             return True
         return bool(aug_name) and bool(COLORLESS_AUGMENT_NAME_PATTERN.match(aug_name.strip()))
-    return aug_type == slot_color
+
+    if slot_lower in types_lower:
+        return True
+    for t in types_lower:
+        if slot_lower in STANDARD_SLOT_COMPAT.get(t, ()):
+            return True
+    return False
 
 
 def _float_text(text):
@@ -268,21 +341,48 @@ def _item_buffs_from_node(item_node, priorities, wanted_weapon_stats,
         b_item = buff_node.findtext('Item')
         b_desc = buff_node.findtext('Description1')
         b_val = buff_node.findtext('Value1')
+        b_val2 = buff_node.findtext('Value2')
         b_bonus = buff_node.findtext('BonusType')
         if not b_bonus and b_type and ('lore' in b_type.lower() or 'power of' in b_type.lower() or 'powerofthe' in b_type.lower()):
             b_bonus = 'Equipment'
 
-        stat = normalize_stat_name(b_type, b_item, b_desc, priorities, bonus_type=b_bonus)
-        if not stat and keep_unmatched and b_val and b_bonus:
-            stat = _raw_stat_name(b_type, b_item)
-        if stat and b_val and b_bonus:
+        canon_bonus = _canonical_bonus_type(b_bonus)
+        if b_val and canon_bonus:
             try:
                 val = float(b_val)
-                entry = (stat, b_bonus.strip(), val)
-                buffs.append(entry + ((b_type, b_item),) if with_raw else entry)
+                if keep_unmatched:
+                    stat = normalize_stat_name(b_type, b_item, b_desc, priorities, bonus_type=canon_bonus)
+                    if not stat:
+                        stat = _raw_stat_name(b_type, b_item)
+                    if stat:
+                        entry = (stat, canon_bonus, val)
+                        buffs.append(entry + ((b_type, b_item),) if with_raw else entry)
+                else:
+                    for stat in normalize_all_stat_names(b_type, b_item, b_desc, priorities, bonus_type=canon_bonus):
+                        entry = (stat, canon_bonus, val)
+                        buffs.append(entry + ((b_type, b_item),) if with_raw else entry)
             except ValueError:
                 pass
-        elif not b_bonus and _is_proc_presence_flag_type(b_type):
+
+        if b_val2 and canon_bonus and b_type:
+            v2_spec = VALUE2_BUFF_MAP.get(b_type.strip().lower())
+            if v2_spec:
+                v2_type, v2_item = v2_spec
+                try:
+                    val2 = float(b_val2)
+                    if keep_unmatched:
+                        stat2 = normalize_stat_name(v2_type, v2_item, '', priorities, bonus_type=canon_bonus) or _raw_stat_name(v2_type, v2_item)
+                        if stat2:
+                            entry2 = (stat2, canon_bonus, val2)
+                            buffs.append(entry2 + ((v2_type, v2_item),) if with_raw else entry2)
+                    else:
+                        for stat2 in normalize_all_stat_names(v2_type, v2_item, '', priorities, bonus_type=canon_bonus):
+                            entry2 = (stat2, canon_bonus, val2)
+                            buffs.append(entry2 + ((v2_type, v2_item),) if with_raw else entry2)
+                except ValueError:
+                    pass
+
+        if (not b_val or not b_bonus) and not b_bonus and _is_proc_presence_flag_type(b_type):
             # Shape A (docs/PROC_EFFECTS_EXPANSION_SPEC.md) — a whitelisted
             # proc buff missing BonusType (most have no Value1 either; a few
             # like Tendon Slice carry one that isn't a comparable magnitude).
@@ -400,13 +500,13 @@ def parse_sets(base_dir, priorities):
                     b_val = amt_node.text if amt_node is not None else None
 
                     if b_val and b_bonus:
+                        canon_bonus = _canonical_bonus_type(b_bonus)
                         try:
                             val = float(b_val)
                             for t in b_types:
                                 for b_item in b_items:
-                                    stat = normalize_stat_name(t, b_item, "", priorities, bonus_type=b_bonus)
-                                    if stat:
-                                        set_bonuses[name][count].append((stat, b_bonus.strip(), val))
+                                    for stat in normalize_all_stat_names(t, b_item, "", priorities, bonus_type=canon_bonus):
+                                        set_bonuses[name][count].append((stat, canon_bonus, val))
                         except ValueError:
                             pass
     except Exception:
@@ -434,18 +534,22 @@ def _effect_buffs_from_node(effect_node, priorities, keep_unmatched=False,
 
     out = []
     if b_val and b_bonus:
+        canon_bonus = _canonical_bonus_type(b_bonus)
         try:
             val = float(b_val)
         except ValueError:
             return out
         for t in b_types:
             for b_item in b_items:
-                stat = normalize_stat_name(t, b_item, "", priorities, bonus_type=b_bonus)
-                if not stat and keep_unmatched:
-                    stat = _raw_stat_name(t, b_item)
-                if stat:
-                    entry = (stat, b_bonus.strip(), val)
-                    out.append(entry + ((t, b_item),) if with_raw else entry)
+                if keep_unmatched:
+                    stat = normalize_stat_name(t, b_item, "", priorities, bonus_type=canon_bonus) or _raw_stat_name(t, b_item)
+                    if stat:
+                        entry = (stat, canon_bonus, val)
+                        out.append(entry + ((t, b_item),) if with_raw else entry)
+                else:
+                    for stat in normalize_all_stat_names(t, b_item, "", priorities, bonus_type=canon_bonus):
+                        entry = (stat, canon_bonus, val)
+                        out.append(entry + ((t, b_item),) if with_raw else entry)
     return out
 
 
@@ -455,9 +559,10 @@ def _augment_from_node(aug_node, priorities, keep_unmatched=False, with_raw=Fals
     Returns None when the node is not a usable augment at all (no `<Type>`) —
     a data-shape check, not a search restriction.
     """
-    a_type = aug_node.findtext('Type')
-    if not a_type:
+    types = [t.text.strip() for t in aug_node.findall('Type') if t.text and t.text.strip()]
+    if not types:
         return None
+    a_type = types[0]
 
     name = aug_node.findtext('Name') or 'Unknown'
 
@@ -500,31 +605,30 @@ def _augment_from_node(aug_node, priorities, keep_unmatched=False, with_raw=Fals
             entry = (alias_proc, PROC_BONUS_TYPE, 1.0)
             buffs.append(entry + ((alias_proc, None),) if with_raw else entry)
 
-    return {'name': name, 'type': a_type.strip(), 'buffs': buffs}
+    return {'name': name, 'type': a_type, 'types': types, 'buffs': buffs}
 
 
-def _filigree_from_node(f_node, priorities, keep_unmatched=False, with_raw=False):
+def _filigree_from_node(f_node, priorities, keep_unmatched=False, with_raw=False, include_rare=True):
     """What does this filigree GRANT? No candidacy, no restrictions."""
     name = f_node.findtext('Name') or 'Unknown'
 
     buffs = []
     for effect_node in f_node.findall('Effect'):
-        # "Rare" is an alternate/upgraded variant of the same filigree
-        # instance, not an additional stacking bonus on top of the base
-        # effect. Only the base (non-Rare) effect should ever be counted.
-        if effect_node.find('Rare') is not None:
+        is_rare = effect_node.find('Rare') is not None
+        if is_rare and not include_rare:
             continue
-        buffs.extend(_effect_buffs_from_node(effect_node, priorities,
-                                             keep_unmatched=keep_unmatched,
-                                             with_raw=with_raw))
+        extracted = _effect_buffs_from_node(
+            effect_node, priorities, keep_unmatched=keep_unmatched, with_raw=with_raw)
+        if with_raw:
+            buffs.extend(entry + (is_rare,) for entry in extracted)
+        else:
+            buffs.extend(extracted)
 
+    all_sets = [s.text.strip() for s in f_node.findall('SetBonus') if s.text and s.text.strip()]
     return {
         'name': name,
         'base_name': name.split(':')[0].strip() if ':' in name else name,
-        # NOTE: `<SetBonus>` repeats — a filigree can belong to two named sets,
-        # and findtext keeps only the first, so the second membership is lost.
-        # Real bug, deliberately NOT fixed here: the ETL fixes it structurally
-        # by emitting one filigree_set row per membership (schema doc §2.3).
-        'set': f_node.findtext('SetBonus'),
+        'set': all_sets[0] if all_sets else None,
+        'sets': all_sets,
         'buffs': buffs,
     }

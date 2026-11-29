@@ -7,7 +7,7 @@
   // parent, because a stat set can introduce the same conflict without ever
   // going through this picker (§4.4).
 
-  import { createEventDispatcher } from 'svelte';
+  import { createEventDispatcher, onMount } from 'svelte';
   import {
       STAT_TAXONOMY,
       FLAT_STATS,
@@ -23,6 +23,18 @@
   let search = '';
   let customStat = '';
   let activeCategory: StatTaxonomyCategory | null = null;
+  let searchInputEl: HTMLInputElement | null = null;
+
+  onMount(() => {
+    searchInputEl?.focus();
+  });
+
+  function handleModalKeydown(e: KeyboardEvent) {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      dispatch('close');
+    }
+  }
 
   // Build-type relevance is a SOFT highlight: the most relevant branch floats
   // to the top, but nothing is ever hidden (§4.6) — a mixed build must still be
@@ -39,14 +51,15 @@
   }
 
   $: searchTerm = search.trim().toLowerCase();
-  // Search matches label AND wire string, so "spelldc" finds "Evocation"
-  // even though its visible label never contains that substring (AC-8).
+  // Search matches label, wire string, AND synonyms so "hamp", "sheltering",
+  // "wizardry", "fort bypass", or "str" surface their targets immediately.
   $: searchResults =
       searchTerm.length > 0
           ? FLAT_STATS.filter(
                 (e) =>
                     e.label.toLowerCase().includes(searchTerm) ||
-                    e.stat.toLowerCase().includes(searchTerm)
+                    e.stat.toLowerCase().includes(searchTerm) ||
+                    (e.synonyms ?? []).some((s) => s.toLowerCase().includes(searchTerm))
             )
           : [];
 
@@ -77,10 +90,15 @@
   }
 </script>
 
+<svelte:window on:keydown={handleModalKeydown} />
+
 <!-- svelte-ignore a11y-click-events-have-key-events -->
 <!-- svelte-ignore a11y-no-static-element-interactions -->
 <div
   class="fixed inset-0 z-50 flex items-center justify-center bg-black/60"
+  role="dialog"
+  aria-modal="true"
+  aria-label="Add a stat"
   on:click|self={() => dispatch('close')}
 >
   <div class="w-full max-w-xl mx-4 rounded-lg border border-border bg-popover text-popover-foreground shadow-2xl p-5 space-y-4 max-h-[85vh] flex flex-col">
@@ -94,6 +112,7 @@
     </div>
 
     <input
+      bind:this={searchInputEl}
       type="text"
       bind:value={search}
       placeholder="Search stats…"

@@ -268,3 +268,31 @@ post_0_5_1_explained_deltas:
         - Test_CasterDualCaster_20260810032751
         - Test_CasterDualCaster_20260810053044
         - Trickster_1_CasterDualCaster_20260809044425
+
+# ---------------------------------------------------------------------------
+# Phase P1 explained deltas (Rare filigrees, Sheltering/SchoolFocus/SpellLore,
+# SpellDC(All), MRRCap isolation).
+# ---------------------------------------------------------------------------
+p1_explained_deltas:
+  observed: 2026-11-28
+  scope: all 12 replayable fixtures (8 caster + 4 melee)
+  causes:
+    - id: rare_filigree_stacking_bonuses
+      summary: >
+        Enabled Rare filigree stacking bonuses (+2/+4 PRR, MRR, USP, and Melee
+        Power) in _filigree_from_node and etl/effect.is_rare instead of
+        discarding <Rare/> effects. Raises Melee Power by +30.0 across 15
+        filigrees in the 4 Melee TWF fixtures and raises Force Spell Power,
+        PRR, and MRR across the 8 Caster fixtures.
+    - id: sheltering_and_mrr_cap_fix
+      summary: >
+        Mapped PhysicalSheltering, MagicalSheltering, and Sheltering to prr/mrr
+        while blocking MRRCap false positives on mrr (removing bogus +30 Artifact
+        MRR from The Legendary Desert's Biting Sands 2-piece and surfacing real
+        Insightful/Enhancement/Quality PRR & MRR items).
+    - id: school_focus_number_and_universal_dc_and_lore
+      summary: >
+        Mapped SchoolFocusNumber (Legendary Auspicious Bracers +12 Equipment
+        Illusion DC), universal SpellDC(All) (Lunar Magic 3pc and Zarigan's 4pc
+        +1 Stacking DC), and universal SpellLore(None) (Legendary Darstil's
+        Gloves +13 Equipment Spell Crit Chance).

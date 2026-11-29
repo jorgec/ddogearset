@@ -4,7 +4,7 @@
   import { fly } from 'svelte/transition';
 
   const kindClasses: Record<string, string> = {
-      success: 'bg-vitality text-white',
+      success: 'bg-vitality text-void',
       error: 'bg-destructive text-destructive-foreground',
       info: 'bg-carved text-white',
   };

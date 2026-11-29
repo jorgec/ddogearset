@@ -1,5 +1,7 @@
-import { writable } from 'svelte/store';
-import type { main } from '../../wailsjs/go/models';
+import { writable, get } from 'svelte/store';
+import { appdb, main } from '../../wailsjs/go/models';
+import type { models } from '../../wailsjs/go/models';
+import { isWeapon2Locked } from './harness';
 
 // defaultConfig is the ONE definition of a fresh build's parameters.
 //
@@ -28,18 +30,34 @@ export function defaultConfig(): main.OptimizationPayload {
     caster_schools: [],
     stat_priorities: [],
     armor_restriction: "Light",
+    armor_restrictions: [] as string[],
+    max_asf: undefined as number | undefined,
+    min_max_dex: undefined as number | undefined,
+    require_centered: false,
     reserved_minor_artifact_slot: "Ring",
-    minor_artifact_filigree_slots: 4,
+    minor_artifact_filigree_slots: 5,
     exclude_gem_of_many_facets: false,
     runearm_use: false,
     excluded_packs: [],
+    excluded_items: [] as string[],
     // docs/TROVE_INVENTORY_IMPORT_SPEC.md — empty means unrestricted (today's
     // full-catalog behavior); populated only after LoadTroveInventory runs.
     owned_item_names: [] as string[],
+    owned_preference_mode: "all",
+    unowned_item_penalty: 0,
+    raid_item_penalty: 0,
     raid_item_limit: 2,
     maximize_colorless_first: false,
     gear_preference: "balanced",
+    enable_set_augments: true,
+    enable_inline_augments: true,
+    prevent_augment_ml_bump: false,
+    baseline_bonuses: [] as main.BaselineBonus[],
     max_search_time: 60,
+    top_k: 1,
+    diversity_min_diff: 2,
+    compare_paradigms: false,
+    raid_selections: {} as Record<string, main.RaidSelectionRule>,
     is_dino_artifact: false,
     output_filename: "",
     pre_equipped: {} as Record<string, string>,
@@ -68,12 +86,18 @@ export interface SlotBuff {
     stat: string;
     bonus: string;
     value: number;
+    status?: 'counted' | 'superseded';
+    rawType?: string;
+    rawTarget?: string;
 }
 
 export interface SlotAugment {
     color: string;
     name: string;
     buffs: SlotBuff[];
+    isInline?: boolean;
+    sets?: string[];
+    suppressSetBonus?: boolean;
 }
 
 export interface SlotFiligree {
@@ -96,6 +120,7 @@ export interface SlotDetail {
         is_raid: boolean;
         pack: string | null;
         minor: boolean;
+        buffs?: SlotBuff[];
     };
     augments: SlotAugment[];
     filigrees: SlotFiligree[];
@@ -191,6 +216,41 @@ export const isOptimizing = writable(false);
 // loses scroll position, in-flight fetches or local state when you look away.
 export type RightPanel = 'console' | 'ownedItems' | 'itemSearch';
 export const rightPanel = writable<RightPanel>('console');
+
+// --- Dynamic catalog, account owned content & pinned A/B comparison ---------
+export const catalogPacksStore = writable<main.CatalogPackInfo[]>([]);
+export const catalogRaidsStore = writable<main.CatalogRaidGroup[]>([]);
+export const ownedPacksStore = writable<appdb.AccountContentPrefs>(
+    appdb.AccountContentPrefs.createFrom({ mode: 'all', packOwned: {} })
+);
+
+export interface PinnedVariantSnapshot {
+    label: string;
+    result: main.ResultPayload;
+}
+export const pinnedVariantStore = writable<PinnedVariantSnapshot | null>(null);
+
+export const pendingDDOBuildPath = writable<string | null>(null);
+export const lastImportedDDOBuildPath = writable<string>('');
+
+export function computeExcludedPacks(
+    packs: main.CatalogPackInfo[],
+    prefs: appdb.AccountContentPrefs | null | undefined
+): string[] {
+    if (!prefs) return [];
+    const map = prefs.packOwned ?? {};
+    if (prefs.mode === 'only_owned') {
+        return packs.filter((p) => map[p.name] !== true).map((p) => p.name);
+    }
+    const excluded = new Set<string>();
+    for (const p of packs) {
+        if (map[p.name] === false) excluded.add(p.name);
+    }
+    for (const [name, owned] of Object.entries(map)) {
+        if (owned === false) excluded.add(name);
+    }
+    return Array.from(excluded).sort();
+}
 
 // The bottom configuration drawer (§5). Persisted so the app reopens the way
 // you left it; defaults to open, since configuration is the primary input on
@@ -320,3 +380,173 @@ export const hydratedFiligreeBuckets = writable<Set<'weapon' | 'artifact'>>(new 
 // GearsetEditor) respond.
 export const pickerSlot = writable<string | null>(null);
 export const alternativesSlotStore = writable<string | null>(null);
+
+// --- Slot lock / Exclude / Quick-Equip actions -----------------------------
+
+export function isItemExcluded(excluded: string[] | undefined, name: string): boolean {
+    const target = (name || '').trim().toLowerCase();
+    if (!target || !excluded?.length) return false;
+    return excluded.some(n => n.trim().toLowerCase() === target);
+}
+
+export function isSlotExplicitlyLocked(
+    slot: string,
+    preEquipped: Record<string, string> | undefined,
+    hydrated: Set<string>,
+    gearSet: Record<string, string> | undefined
+): boolean {
+    const pinned = preEquipped?.[slot];
+    const shown = gearSet?.[slot];
+    return !!pinned && pinned === shown && !hydrated.has(slot);
+}
+
+export function toggleSlotLock(slot: string, itemName: string): boolean {
+    if (!slot || !itemName) return false;
+    const cfg = get(configStore);
+    const hydrated = get(hydratedSlots);
+    const currentlyLocked = !!cfg.pre_equipped?.[slot] && !hydrated.has(slot);
+
+    if (currentlyLocked) {
+        const nextPE = { ...(cfg.pre_equipped ?? {}) };
+        delete nextPE[slot];
+        configStore.update(c => Object.assign(c, { pre_equipped: nextPE }));
+        const nextHyd = new Set(hydrated);
+        nextHyd.delete(slot);
+        hydratedSlots.set(nextHyd);
+        showToast(`Unlocked ${slot.replace('_', ' ')} (${itemName}).`, 'info');
+        return false;
+    }
+
+    configStore.update(c => Object.assign(c, {
+        pre_equipped: { ...(c.pre_equipped ?? {}), [slot]: itemName },
+    }));
+    if (hydrated.has(slot)) {
+        const nextHyd = new Set(hydrated);
+        nextHyd.delete(slot);
+        hydratedSlots.set(nextHyd);
+    }
+    showToast(`Locked ${itemName} in ${slot.replace('_', ' ')}.`, 'success');
+    return true;
+}
+
+export function excludeItem(name: string) {
+    const trimmed = (name || '').trim();
+    if (!trimmed) return;
+    const target = trimmed.toLowerCase();
+    const cfg = get(configStore);
+    const cur = cfg.excluded_items ?? [];
+    if (!cur.some(n => n.trim().toLowerCase() === target)) {
+        configStore.update(c => Object.assign(c, { excluded_items: [...cur, trimmed] }));
+    }
+
+    // If any hydrated (unlocked) slot currently holds this item, release it so
+    // the next solve can replace it cleanly.
+    const hydrated = get(hydratedSlots);
+    const nextPE = { ...(cfg.pre_equipped ?? {}) };
+    const nextHyd = new Set(hydrated);
+    let changed = false;
+    for (const [slot, equippedName] of Object.entries(nextPE)) {
+        if (equippedName && equippedName.trim().toLowerCase() === target && nextHyd.has(slot)) {
+            delete nextPE[slot];
+            nextHyd.delete(slot);
+            changed = true;
+        }
+    }
+    if (changed) {
+        configStore.update(c => Object.assign(c, { pre_equipped: nextPE }));
+        hydratedSlots.set(nextHyd);
+    }
+}
+
+export function unexcludeItem(name: string) {
+    const target = (name || '').trim().toLowerCase();
+    if (!target) return;
+    configStore.update(c => Object.assign(c, {
+        excluded_items: (c.excluded_items ?? []).filter(n => n.trim().toLowerCase() !== target),
+    }));
+}
+
+export function toggleExcludedItem(name: string): boolean {
+    const cfg = get(configStore);
+    if (isItemExcluded(cfg.excluded_items, name)) {
+        unexcludeItem(name);
+        showToast(`Removed ${name} from excluded items.`, 'info');
+        return false;
+    }
+    excludeItem(name);
+    showToast(`Excluded ${name} from future solves.`, 'info');
+    return true;
+}
+
+const GEAR_SLOTS = [
+    'Helmet', 'Necklace', 'Trinket', 'Cloak', 'Belt', 'Ring_1', 'Ring_2',
+    'Gloves', 'Boots', 'Bracers', 'Armor', 'Goggles', 'Weapon1', 'Weapon2',
+];
+
+export function resolveTargetSlotForItem(item: models.XMLItem, preferredSlot?: string): string | null {
+    const rawSlots = ((item.EquipmentSlot?.Slots ?? []) as any[])
+        .map(s => (typeof s === 'string' ? s : s?.Local))
+        .filter((s): s is string => typeof s === 'string' && s.length > 0);
+    if (preferredSlot && GEAR_SLOTS.includes(preferredSlot)) {
+        return preferredSlot;
+    }
+
+    const cfg = get(configStore);
+    const res = get(resultStore);
+    const currentGear = { ...(res?.gearSet ?? {}), ...(cfg.pre_equipped ?? {}) };
+
+    for (const s of rawSlots) {
+        if (s === 'Ring') {
+            if (!currentGear['Ring_1']) return 'Ring_1';
+            if (!currentGear['Ring_2']) return 'Ring_2';
+            return 'Ring_1';
+        }
+        if (s === 'Weapon') {
+            if (!currentGear['Weapon1']) return 'Weapon1';
+            if (!isWeapon2Locked(cfg) && !currentGear['Weapon2']) return 'Weapon2';
+            return 'Weapon1';
+        }
+        if (s === 'Weapon2' && isWeapon2Locked(cfg)) {
+            continue;
+        }
+        if (GEAR_SLOTS.includes(s)) {
+            return s;
+        }
+    }
+    if (rawSlots.includes('Weapon2')) return 'Weapon2';
+    return null;
+}
+
+export function equipAndLockItem(item: models.XMLItem, preferredSlot?: string): string | null {
+    const targetSlot = resolveTargetSlotForItem(item, preferredSlot);
+    if (!targetSlot) return null;
+
+    configStore.update(c => {
+        const nextAugs = { ...(c.pre_filled_augments ?? {}) };
+        delete nextAugs[targetSlot];
+        return Object.assign(c, {
+            pre_equipped: { ...(c.pre_equipped ?? {}), [targetSlot]: item.Name },
+            pre_filled_augments: nextAugs,
+        });
+    });
+
+    hydratedSlots.update(prev => {
+        if (!prev.has(targetSlot)) return prev;
+        const next = new Set(prev);
+        next.delete(targetSlot);
+        return next;
+    });
+
+    resultStore.update(r => {
+        const base = r ?? ({ success: true, timeTaken: 0, gearSet: {}, realizedStats: {}, activeSets: [], filigrees: {} } as unknown as main.ResultPayload);
+        return {
+            ...base,
+            gearSet: { ...(base.gearSet ?? {}), [targetSlot]: item.Name },
+        } as unknown as main.ResultPayload;
+    });
+
+    // If the user explicitly equips an excluded item, lift its exclusion so the
+    // configuration stays self-consistent.
+    unexcludeItem(item.Name);
+    return targetSlot;
+}

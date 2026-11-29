@@ -1,9 +1,13 @@
 package main
 
 import (
+	"compress/gzip"
 	"database/sql"
+	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -30,20 +34,86 @@ import (
 // (bump --catalog-version past the installed one), not something a test can
 // assert about a developer's own machine.
 
+var (
+	decompressedTestCatalogOnce sync.Once
+	decompressedTestCatalogPath string
+	decompressedTestCatalogErr  error
+)
+
 func testCatalogPath(t *testing.T) string {
 	t.Helper()
-	path := "bundled/darwin-arm64/catalog.db"
-	if p := os.Getenv(catalogEnvVar); p != "" {
-		path = p
+	for _, envName := range []string{catalogEnvVar, "GOGEARSET_TEST_CATALOG"} {
+		if p := os.Getenv(envName); p != "" {
+			abs, err := filepath.Abs(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(abs); err != nil {
+				t.Skipf("no catalog at %s", abs)
+			}
+			return abs
+		}
 	}
-	abs, err := filepath.Abs(path)
+
+	rawCandidate := filepath.Join(bundleRoot, catalogFileName)
+	if abs, err := filepath.Abs(rawCandidate); err == nil {
+		if _, statErr := os.Stat(abs); statErr == nil {
+			return abs
+		}
+	}
+
+	gzCandidate := filepath.Join(bundleRoot, catalogCompressedFileName)
+	gzAbs, err := filepath.Abs(gzCandidate)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(abs); err != nil {
-		t.Skipf("no catalog at %s", abs)
+	if _, err := os.Stat(gzAbs); err != nil {
+		t.Skipf("no catalog at %s or %s", rawCandidate, gzAbs)
 	}
-	return abs
+
+	decompressedTestCatalogOnce.Do(func() {
+		src, openErr := os.Open(gzAbs)
+		if openErr != nil {
+			decompressedTestCatalogErr = openErr
+			return
+		}
+		defer src.Close()
+		gz, gzErr := gzip.NewReader(src)
+		if gzErr != nil {
+			decompressedTestCatalogErr = gzErr
+			return
+		}
+		defer gz.Close()
+
+		dstPath := filepath.Join(os.TempDir(), "gogearset-test-catalog.db")
+		dst, createErr := os.CreateTemp(os.TempDir(), "gogearset-test-catalog-*.db")
+		if createErr != nil {
+			decompressedTestCatalogErr = createErr
+			return
+		}
+		tmpName := dst.Name()
+		if _, copyErr := io.Copy(dst, gz); copyErr != nil {
+			dst.Close()
+			os.Remove(tmpName)
+			decompressedTestCatalogErr = copyErr
+			return
+		}
+		if closeErr := dst.Close(); closeErr != nil {
+			os.Remove(tmpName)
+			decompressedTestCatalogErr = closeErr
+			return
+		}
+		if renErr := os.Rename(tmpName, dstPath); renErr != nil {
+			os.Remove(tmpName)
+			decompressedTestCatalogErr = renErr
+			return
+		}
+		decompressedTestCatalogPath = dstPath
+	})
+	if decompressedTestCatalogErr != nil {
+		t.Fatalf("decompressing test catalog %s: %v", gzAbs, decompressedTestCatalogErr)
+	}
+	return decompressedTestCatalogPath
 }
 
 // ReadMeta must surface ddobuilder_version, and must keep working against a
@@ -171,5 +241,28 @@ func TestGetDatasetVersionWaitsForCacheLoad(t *testing.T) {
 		t.Logf("GetDatasetVersion() = %q after cache load", got)
 	case <-time.After(60 * time.Second):
 		t.Fatal("GetDatasetVersion never returned — cachesReady was not closed")
+	}
+}
+
+func TestAppVersionMatchesWailsJSON(t *testing.T) {
+	raw, err := os.ReadFile("wails.json")
+	if err != nil {
+		t.Fatalf("reading wails.json: %v", err)
+	}
+	var cfg struct {
+		Info struct {
+			ProductVersion string `json:"productVersion"`
+		} `json:"info"`
+		Version string `json:"version"`
+	}
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		t.Fatalf("parsing wails.json: %v", err)
+	}
+	want := cfg.Info.ProductVersion
+	if want == "" {
+		want = cfg.Version
+	}
+	if AppVersion != want {
+		t.Errorf("AppVersion = %q, want wails.json version %q", AppVersion, want)
 	}
 }

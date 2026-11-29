@@ -7,12 +7,7 @@ package main
 //
 // Deliberately NOT filigree-aware and NOT random-loot-aware (see the spec's
 // "Scope" section) — DDOBuilderV2 is treated as the definitive source, and a
-// CSV row whose Name doesn't match it is silently dropped. No fuzzy matching.
-//
-// Import is drag-and-drop only, so this file takes a PATH and reads the file
-// itself. The two content-taking RPCs it used to expose (LoadTroveInventory,
-// GetTroveOwnedItems) were removed with the file-picker buttons that fed
-// them — see docs/FILE_DIALOG_SILENT_DROP.md.
+// CSV row whose Name doesn't match it is silently dropped.
 
 import (
 	"bytes"
@@ -24,17 +19,13 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"goGearset/internal/appdb"
+	"goGearset/internal/models"
+
+	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
-// parseTroveInventoryCSV applies the Location/Binding filter (see spec) and
-// returns the deduplicated set of surviving item/augment names. Reads by
-// column NAME (not fixed index) so a reordered Trove export column layout
-// doesn't silently misparse.
-//
-// Only SubscriptionHash, Character, Location, Tab, and Name are guaranteed
-// to be present in a Trove export — everything else, including Binding, is
-// not. Location and Name are required (an export without them can't be
-// meaningfully parsed); Binding is genuinely optional (see below).
 // troveNameInfo accumulates the distinct Character/Location values seen for
 // one owned name across the CSV — a name can appear more than once (the same
 // character banking and re-inventorying it, or two characters both owning
@@ -94,10 +85,7 @@ func parseTroveInventoryCSV(csvContent string) (names map[string]*troveNameInfo,
 		return nil, 0, fmt.Errorf("CSV is missing a 'Name' column")
 	}
 	// Only SubscriptionHash, Character, Location, Tab, and Name are
-	// guaranteed to be present in a Trove export — Binding is not, so it's
-	// optional here. When present, rows are still filtered to BtA/BtC as
-	// before; when absent, that filter is skipped rather than rejecting the
-	// whole file or silently keeping zero rows.
+	// guaranteed to be present in a Trove export — Binding is optional.
 	bindingCol, hasBinding := colIndex["Binding"]
 
 	names = make(map[string]*troveNameInfo)
@@ -148,10 +136,7 @@ func parseTroveInventoryCSV(csvContent string) (names map[string]*troveNameInfo,
 
 // TroveOwnedItem is one row in the Owned Items screen's list — just enough to
 // render a list entry; the full detail is fetched separately (ItemDetail.svelte
-// self-fetches by name, same as everywhere else it's used). Character/Location
-// are comma-joined since one name can appear under more than one of each
-// (e.g. two characters owning the same named item, or one character banking
-// and re-inventorying it) — see troveNameInfo.
+// self-fetches by name).
 type TroveOwnedItem struct {
 	Name      string `json:"name"`
 	MinLevel  int    `json:"minLevel"`
@@ -161,14 +146,6 @@ type TroveOwnedItem struct {
 }
 
 // TroveLoadResult is everything one import produces, in one reply.
-//
-// Both consumers are served by a single call on purpose. The solver
-// constraint needs OwnedNames — items AND augments, unfiltered against the
-// catalog, because the matching happens later in optimizer.py — while the
-// Owned Items screen needs Items, catalog-matched and items-only. Those used
-// to be two RPCs (LoadTroveInventory and GetTroveOwnedItems), which meant the
-// frontend sent the whole CSV twice, concurrently, and Go parsed it twice.
-// Now the file is read and parsed once, here.
 type TroveLoadResult struct {
 	Success      bool             `json:"success"`
 	ErrorMessage string           `json:"errorMessage,omitempty"`
@@ -178,15 +155,96 @@ type TroveLoadResult struct {
 	Items        []TroveOwnedItem `json:"items"`
 }
 
-// LoadTroveFromPath imports a Trove export the user dragged onto the window.
-//
-// Takes a PATH, not the file's content: the import is drag-and-drop only
-// (Wails' OnFileDrop hands the frontend absolute paths), so the CSV never
-// crosses the IPC bridge at all. That removes the two failure modes the old
-// content-based RPCs carried — a multi-megabyte payload sent twice over a
-// bridge whose send errors are swallowed by Wails with no timeout, and the
-// HTML file input whose element could be garbage-collected mid-dialog
-// (docs/FILE_DIALOG_SILENT_DROP.md).
+// matchItemByName resolves a CSV item name against itemsCache case-insensitively,
+// falling back to exact-name lookup when itemsByNameLower has not been populated.
+func (a *App) matchItemByName(name string) (models.XMLItem, bool) {
+	snap := a.catalog.Load()
+	if snap == nil {
+		return models.XMLItem{}, false
+	}
+	if snap.ItemsByNameLower != nil {
+		if idx, ok := snap.ItemsByNameLower[strings.ToLower(strings.TrimSpace(name))]; ok && idx < len(snap.Items) {
+			return snap.Items[idx], true
+		}
+	}
+	if idx, ok := snap.ItemsByName[name]; ok && idx < len(snap.Items) {
+		return snap.Items[idx], true
+	}
+	return models.XMLItem{}, false
+}
+
+func mergeCsvField(existing, incoming string) string {
+	if existing == "" {
+		return incoming
+	}
+	if incoming == "" {
+		return existing
+	}
+	seen := map[string]bool{}
+	for _, part := range strings.Split(existing, ", ") {
+		if p := strings.TrimSpace(part); p != "" {
+			seen[p] = true
+		}
+	}
+	for _, part := range strings.Split(incoming, ", ") {
+		if p := strings.TrimSpace(part); p != "" {
+			seen[p] = true
+		}
+	}
+	return sortedJoin(seen)
+}
+
+// persistTroveToAppDB stores the imported Trove snapshot in app.db so restarts
+// keep the player's inventory across launches.
+func (a *App) persistTroveToAppDB(fileName string, totalRows int, items []TroveOwnedItem, names map[string]*troveNameInfo) {
+	if a.appDB == nil {
+		return
+	}
+
+	var catalogCat appdb.Catalog
+	if resolver, closeCatalog, err := a.nameResolver(); err == nil {
+		defer closeCatalog()
+		catalogCat = resolver
+	}
+
+	ownedRecords := make([]appdb.OwnedItemRecord, 0, len(items))
+	if catalogCat != nil {
+		for _, it := range items {
+			uuid, ok := catalogCat.ItemUUID(it.Name)
+			if !ok {
+				continue
+			}
+			ownedRecords = append(ownedRecords, appdb.OwnedItemRecord{
+				ItemUUID:  uuid,
+				ItemName:  it.Name,
+				Character: it.Character,
+				Location:  it.Location,
+			})
+		}
+	}
+
+	nameRecords := make([]appdb.TroveNameRecord, 0, len(names))
+	for name, info := range names {
+		nameRecords = append(nameRecords, appdb.TroveNameRecord{
+			Name:      name,
+			Character: sortedJoin(info.characters),
+			Location:  sortedJoin(info.locations),
+		})
+	}
+
+	inv := appdb.TroveInventory{
+		FileName:  fileName,
+		TotalRows: totalRows,
+		Items:     ownedRecords,
+		Names:     nameRecords,
+	}
+	if err := appdb.SaveTroveInventory(a.appDB, inv); err != nil {
+		a.addLog("Warning: could not persist Trove inventory: " + err.Error())
+	}
+}
+
+// LoadTroveFromPath imports a Trove export CSV from disk, matches items against
+// the catalog, and persists the inventory to app.db when available.
 func (a *App) LoadTroveFromPath(path string) TroveLoadResult {
 	fileName := filepath.Base(path)
 
@@ -208,13 +266,8 @@ func (a *App) LoadTroveFromPath(path string) TroveLoadResult {
 	}
 	sort.Strings(ownedNames)
 
-	// Wait for the item cache before matching against it. loadCaches runs in
-	// a goroutine while the UI is already usable (see App.cacheReadyCh), so
-	// without this an import in the first ~0.5s of a launch matched nothing
-	// and the Owned Items screen rendered its empty state — a successful
-	// import that looked exactly like a broken one. Waiting also gives the
-	// reads below a happens-before edge against loadCaches' writes, which
-	// `go test -race` flagged.
+	// Wait for loadCaches before matching so imports during startup have a
+	// happens-before edge against cache writes and never match an empty cache.
 	select {
 	case <-a.cachesReady():
 	case <-time.After(catalogWaitTimeout):
@@ -222,32 +275,42 @@ func (a *App) LoadTroveFromPath(path string) TroveLoadResult {
 		a.addLog("Trove import: " + msg)
 		return TroveLoadResult{Success: false, FileName: fileName, ErrorMessage: msg, TotalRows: totalRows}
 	}
-	if len(a.itemsCache) == 0 {
-		// The gate opened but nothing is behind it: loadCaches failed (an
-		// unreadable or missing catalog, already logged by it). Saying so is
-		// the point — silently returning an empty list here is
-		// indistinguishable from "you own nothing".
+	snap := a.catalog.Load()
+	if snap == nil || len(snap.Items) == 0 {
 		msg := "the item catalog is unavailable — see the System Console for why"
 		a.addLog("Trove import: " + msg)
 		return TroveLoadResult{Success: false, FileName: fileName, ErrorMessage: msg, TotalRows: totalRows}
 	}
 
-	items := make([]TroveOwnedItem, 0, len(names))
+	mergedByCanonical := make(map[string]TroveOwnedItem, len(names))
 	for name, info := range names {
-		idx, ok := a.itemsByName[name]
-		if !ok || idx >= len(a.itemsCache) {
+		it, ok := a.matchItemByName(name)
+		if !ok {
 			continue
 		}
-		it := a.itemsCache[idx]
-		items = append(items, TroveOwnedItem{
-			Name:      it.Name,
-			MinLevel:  it.MinLevel,
-			PackID:    it.PackID,
-			Character: sortedJoin(info.characters),
-			Location:  sortedJoin(info.locations),
-		})
+		charStr := sortedJoin(info.characters)
+		locStr := sortedJoin(info.locations)
+		if prev, exists := mergedByCanonical[it.Name]; exists {
+			prev.Character = mergeCsvField(prev.Character, charStr)
+			prev.Location = mergeCsvField(prev.Location, locStr)
+			mergedByCanonical[it.Name] = prev
+		} else {
+			mergedByCanonical[it.Name] = TroveOwnedItem{
+				Name:      it.Name,
+				MinLevel:  it.MinLevel,
+				PackID:    it.PackID,
+				Character: charStr,
+				Location:  locStr,
+			}
+		}
+	}
+	items := make([]TroveOwnedItem, 0, len(mergedByCanonical))
+	for _, it := range mergedByCanonical {
+		items = append(items, it)
 	}
 	sort.Slice(items, func(i, j int) bool { return items[i].Name < items[j].Name })
+
+	a.persistTroveToAppDB(fileName, totalRows, items, names)
 
 	a.addLog(fmt.Sprintf("Trove import from %s: %d rows, %d owned names, %d matched to real items.",
 		fileName, totalRows, len(ownedNames), len(items)))
@@ -258,4 +321,102 @@ func (a *App) LoadTroveFromPath(path string) TroveLoadResult {
 		OwnedNames: ownedNames,
 		Items:      items,
 	}
+}
+
+// GetPersistedTrove returns any previously saved Trove inventory from app.db,
+// healing item names against the active catalog when available.
+func (a *App) GetPersistedTrove() TroveLoadResult {
+	if a.appDB == nil {
+		return TroveLoadResult{Success: false}
+	}
+	if !a.awaitCaches("GetPersistedTrove") {
+		return TroveLoadResult{Success: false}
+	}
+
+	var catNames appdb.CatalogNames
+	if resolver, closeCatalog, err := a.nameResolver(); err == nil {
+		defer closeCatalog()
+		catNames = resolver
+	}
+
+	inv, found, err := appdb.LoadTroveInventory(a.appDB, catNames)
+	if err != nil {
+		a.addLog("Warning: failed to load persisted Trove inventory: " + err.Error())
+		return TroveLoadResult{Success: false}
+	}
+	if !found {
+		return TroveLoadResult{Success: false}
+	}
+
+	nameSet := make(map[string]bool, len(inv.Names)+len(inv.Items))
+	ownedNames := make([]string, 0, len(inv.Names))
+	for _, nr := range inv.Names {
+		if nr.Name != "" && !nameSet[nr.Name] {
+			nameSet[nr.Name] = true
+			ownedNames = append(ownedNames, nr.Name)
+		}
+	}
+
+	items := make([]TroveOwnedItem, 0, len(inv.Items))
+	for _, rec := range inv.Items {
+		item := TroveOwnedItem{
+			Name:      rec.ItemName,
+			Character: rec.Character,
+			Location:  rec.Location,
+		}
+		if matched, ok := a.matchItemByName(rec.ItemName); ok {
+			item.Name = matched.Name
+			item.MinLevel = matched.MinLevel
+			item.PackID = matched.PackID
+		}
+		if !nameSet[item.Name] {
+			nameSet[item.Name] = true
+			ownedNames = append(ownedNames, item.Name)
+		}
+		items = append(items, item)
+	}
+	sort.Strings(ownedNames)
+	sort.Slice(items, func(i, j int) bool { return items[i].Name < items[j].Name })
+
+	return TroveLoadResult{
+		Success:    true,
+		FileName:   inv.FileName,
+		TotalRows:  inv.TotalRows,
+		OwnedNames: ownedNames,
+		Items:      items,
+	}
+}
+
+// ClearPersistedTrove deletes any persisted Trove inventory from app.db.
+func (a *App) ClearPersistedTrove() error {
+	if a.appDB == nil {
+		return nil
+	}
+	if err := appdb.ClearTroveInventory(a.appDB); err != nil {
+		return err
+	}
+	a.addLog("Cleared persisted Trove inventory.")
+	return nil
+}
+
+// PickTroveCSV opens a native OS file picker for a Trove CSV export and
+// imports the chosen file directly without sending file bytes across IPC.
+func (a *App) PickTroveCSV() TroveLoadResult {
+	if a.ctx == nil {
+		return TroveLoadResult{Success: false, ErrorMessage: "application window is not ready"}
+	}
+	path, err := wailsRuntime.OpenFileDialog(a.ctx, wailsRuntime.OpenDialogOptions{
+		Title: "Select Trove Inventory CSV",
+		Filters: []wailsRuntime.FileFilter{
+			{DisplayName: "CSV Files (*.csv)", Pattern: "*.csv"},
+		},
+	})
+	if err != nil {
+		return TroveLoadResult{Success: false, ErrorMessage: "could not open file dialog: " + err.Error()}
+	}
+	if strings.TrimSpace(path) == "" {
+		// User cancelled the native dialog — return cleanly with empty ErrorMessage.
+		return TroveLoadResult{Success: false}
+	}
+	return a.LoadTroveFromPath(path)
 }

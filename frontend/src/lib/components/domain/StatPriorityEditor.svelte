@@ -9,6 +9,7 @@
   // cannot exist in two tiers at once and the duplicate-across-tiers payload
   // the solver rejects is simply unconstructable here.
 
+  import { tick } from 'svelte';
   import { configStore, resultStore, showToast, statSetUndoSnapshot, highlightedStats } from '$lib/store';
   import StatPicker from './StatPicker.svelte';
   import {
@@ -20,6 +21,8 @@
       findTier,
       hydrateLanes,
       isValidCap,
+      moveStatWithinTier,
+      moveStatToTier,
       serializePriorities,
       CAP_ERROR,
   } from '$lib/data/statPriorities';
@@ -55,6 +58,8 @@
   let openPickerTier: Tier | null = null;
   let editingCapKey: string | null = null;
   let capDraft = '';
+  let editingFloorKey: string | null = null;
+  let floorDraft = '';
 
   $: unmatched = new Set(
       ($resultStore?.unmatchedPriorities ?? []).map((s: string) => s.toLowerCase())
@@ -119,8 +124,50 @@
   }
 
   function startCapEdit(tier: Tier, chip: DndChip) {
+      cancelFloorEdit();
       editingCapKey = capKey(tier, chip.id);
       capDraft = chip.cap ? String(chip.cap) : '';
+  }
+
+  function startFloorEdit(tier: Tier, chip: DndChip) {
+      cancelCapEdit();
+      editingFloorKey = capKey(tier, chip.id);
+      floorDraft = chip.min_floor ? String(chip.min_floor) : '';
+  }
+
+  function cancelFloorEdit() {
+      editingFloorKey = null;
+      floorDraft = '';
+  }
+
+  function commitFloorEdit(tier: Tier, stat: string) {
+      const raw = floorDraft.trim();
+      const next = cloneLanes(lanes);
+      const idx = next[tier].findIndex(c => c.stat === stat);
+      if (idx < 0) { cancelFloorEdit(); return; }
+      if (raw === '') {
+          delete next[tier][idx].min_floor;
+          commit(next);
+          cancelFloorEdit();
+          return;
+      }
+      if (!isValidCap(raw)) {
+          showToast('Min floor must be a positive integer.', 'error');
+          return;
+      }
+      next[tier][idx].min_floor = parseInt(raw, 10);
+      commit(next);
+      cancelFloorEdit();
+  }
+
+  function handleFloorKeydown(e: KeyboardEvent, tier: Tier, stat: string) {
+      if (e.key === 'Enter') {
+          e.preventDefault();
+          commitFloorEdit(tier, stat);
+      } else if (e.key === 'Escape') {
+          e.preventDefault();
+          cancelFloorEdit();
+      }
   }
 
   function cancelCapEdit() {
@@ -164,11 +211,75 @@
   function togglePicker(tier: Tier) {
       openPickerTier = openPickerTier === tier ? null : tier;
   }
+
+  let chipNodes = new Map<string, HTMLElement>();
+  function registerChipNode(node: HTMLElement, stat: string) {
+      let currentStat = stat;
+      chipNodes.set(currentStat, node);
+      return {
+          update(nextStat: string) {
+              if (nextStat !== currentStat) {
+                  chipNodes.delete(currentStat);
+                  currentStat = nextStat;
+                  chipNodes.set(currentStat, node);
+              }
+          },
+          destroy() {
+              if (chipNodes.get(currentStat) === node) {
+                  chipNodes.delete(currentStat);
+              }
+          },
+      };
+  }
+
+  async function focusStatChip(stat: string) {
+      await tick();
+      chipNodes.get(stat)?.focus();
+  }
+
+  async function moveChipWithin(tier: Tier, stat: string, delta: -1 | 1) {
+      const next = moveStatWithinTier(lanes, tier, stat, delta);
+      commit(next);
+      await focusStatChip(stat);
+  }
+
+  async function changeChipTier(fromTier: Tier, stat: string, toTier: Tier) {
+      const next = moveStatToTier(lanes, fromTier, stat, toTier);
+      commit(next);
+      await focusStatChip(stat);
+  }
+
+  function handleTierSelectChange(fromTier: Tier, stat: string, e: Event) {
+      const target = e.currentTarget as HTMLSelectElement;
+      const toTier = Number(target.value) as Tier;
+      void changeChipTier(fromTier, stat, toTier);
+  }
+
+  function handleChipKeydown(e: KeyboardEvent, tier: Tier, stat: string) {
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'SELECT' || target.tagName === 'TEXTAREA')) {
+          return;
+      }
+      if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          void moveChipWithin(tier, stat, -1);
+      } else if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          void moveChipWithin(tier, stat, 1);
+      } else if (e.key >= '1' && e.key <= '5') {
+          e.preventDefault();
+          const targetTier = Number(e.key) as Tier;
+          void changeChipTier(tier, stat, targetTier);
+      } else if (e.key === 'Delete' || e.key === 'Backspace') {
+          e.preventDefault();
+          removeStat(tier, stat);
+      }
+  }
 </script>
 
 <div class="space-y-4">
   <p class="text-xs text-muted-foreground">
-    Drag stats between tiers or reorder within a tier. Higher up means higher priority.
+    Drag stats or use ▲/▼ and Tier selectors (or keyboard ArrowUp/ArrowDown, 1–5, Delete on a focused chip).
   </p>
 
   {#each TIERS as tier (tier)}
@@ -202,10 +313,15 @@
         on:finalize={(e) => handleFinalize(tier, e)}
         class="min-h-[2.5rem] space-y-1.5 rounded-md"
       >
-        {#each dndItems[tier] as chip (chip.id)}
+        {#each dndItems[tier] as chip, idx (chip.id)}
+          <!-- svelte-ignore a11y-no-noninteractive-tabindex -->
           <div
+            use:registerChipNode={chip.stat}
             animate:flip={{duration: FLIP_MS}}
-            class="rounded-md border bg-card px-2 py-1.5 text-sm transition-colors touch-none
+            tabindex="0"
+            role="listitem"
+            on:keydown={(e) => handleChipKeydown(e, tier, chip.stat)}
+            class="rounded-md border bg-card px-2 py-1.5 text-sm transition-colors touch-none focus:outline-none focus:ring-1 focus:ring-gold
               {$highlightedStats.includes(chip.stat.toLowerCase()) ? 'border-primary ring-1 ring-primary' : 'border-border'}"
           >
             <div class="flex items-center gap-2">
@@ -218,33 +334,84 @@
 
               {#if unmatched.has(chip.stat.toLowerCase())}
                 <span
-                  class="shrink-0 rounded bg-destructive/20 text-destructive px-1.5 py-0.5 text-[10px] font-semibold"
+                  class="shrink-0 rounded bg-destructive/20 text-crimson px-1.5 py-0.5 text-[10px] font-semibold"
                   title="The last solve found no sources for this stat in the data files."
                 >no matches</span>
               {/if}
 
-              <div class="ml-auto flex items-center gap-2 shrink-0">
+              <div class="ml-auto flex items-center gap-1.5 shrink-0">
+                <div class="inline-flex items-center gap-0.5">
+                  <button
+                    type="button"
+                    disabled={idx === 0}
+                    on:click={() => moveChipWithin(tier, chip.stat, -1)}
+                    class="px-1 py-0.5 text-[10px] rounded border border-border text-muted-foreground hover:text-foreground disabled:opacity-30"
+                    title="Move up within tier (ArrowUp)"
+                    aria-label="Move {labelForStat(chip.stat)} up"
+                  >▲</button>
+                  <button
+                    type="button"
+                    disabled={idx === dndItems[tier].length - 1}
+                    on:click={() => moveChipWithin(tier, chip.stat, 1)}
+                    class="px-1 py-0.5 text-[10px] rounded border border-border text-muted-foreground hover:text-foreground disabled:opacity-30"
+                    title="Move down within tier (ArrowDown)"
+                    aria-label="Move {labelForStat(chip.stat)} down"
+                  >▼</button>
+                </div>
+
+                <select
+                  value={String(tier)}
+                  on:change={(e) => handleTierSelectChange(tier, chip.stat, e)}
+                  class="h-6 rounded border border-border bg-obsidian px-1 text-[10px] text-steel focus:outline-none focus:border-gold"
+                  aria-label="Tier for {labelForStat(chip.stat)}"
+                  title="Move to another tier (keys 1–5)"
+                >
+                  {#each TIERS as t}
+                    <option value={String(t)}>T{t}</option>
+                  {/each}
+                </select>
+
+                {#if editingFloorKey === capKey(tier, chip.id)}
+                  <input
+                    type="text"
+                    bind:value={floorDraft}
+                    on:keydown={(e) => handleFloorKeydown(e, tier, chip.id)}
+                    on:blur={cancelFloorEdit}
+                    placeholder="Min"
+                    title="Soft Stage-0 minimum target across all sources"
+                    class="h-6 w-16 rounded border border-input bg-transparent px-1 text-xs focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                  />
+                {:else}
+                  <button
+                    type="button"
+                    class="rounded border px-1.5 py-0.5 text-[10px] transition-colors {chip.min_floor ? 'border-arcane/60 bg-arcane/15 text-arcane' : 'border-border text-muted-foreground hover:text-foreground hover:border-primary'}"
+                    on:click={() => startFloorEdit(tier, chip)}
+                    title="Soft minimum target solved in Stage 0 before maximizing tiers"
+                  >{chip.min_floor ? `min ${chip.min_floor}` : '+ min'}</button>
+                {/if}
+
                 {#if editingCapKey === capKey(tier, chip.id)}
                   <input
                     type="text"
                     bind:value={capDraft}
                     on:keydown={(e) => handleCapKeydown(e, tier, chip.id)}
                     on:blur={cancelCapEdit}
-                    placeholder="cap"
-                    class="h-6 w-16 rounded border border-input bg-transparent px-1 text-xs focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                    placeholder="Gear cap"
+                    title="Gear Cap (items, augments & sets only)"
+                    class="h-6 w-20 rounded border border-input bg-transparent px-1 text-xs focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
                   />
                 {:else}
                   <button
                     type="button"
                     class="rounded border border-border px-1.5 py-0.5 text-[10px] text-muted-foreground hover:text-foreground hover:border-primary transition-colors"
                     on:click={() => startCapEdit(tier, chip)}
-                    title="Stop rewarding this stat past a value"
-                  >{chip.cap ? `cap ${chip.cap}` : '+ cap'}</button>
+                    title="Gear Cap (items, augments & sets only) — stops rewarding above this value"
+                  >{chip.cap ? `gear cap ${chip.cap}` : '+ gear cap'}</button>
                 {/if}
 
                 <button
                   type="button"
-                  class="text-destructive hover:text-destructive/80 font-bold"
+                  class="text-crimson hover:text-crimson/80 font-bold"
                   on:click={() => removeStat(tier, chip.id)}
                   aria-label="Remove">&times;</button>
               </div>

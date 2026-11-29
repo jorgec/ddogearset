@@ -28,28 +28,33 @@ echo "    now at $COMMIT"
 
 # ── 2. Rebuild catalog.db ────────────────────────────────────────────────────
 
-# Every platform that has a bundled/ directory gets the same catalog.
-TARGETS=()
+# Every platform that has a bundled/ directory gets the same compressed catalog
+# and sidecar metadata.
+TARGET_DIRS=()
 for dir in bundled/*/; do
     if [[ -d "$dir" ]]; then
-        TARGETS+=("$dir/catalog.db")
+        TARGET_DIRS+=("${dir%/}")
     fi
 done
 
-if [[ ${#TARGETS[@]} -eq 0 ]]; then
+if [[ ${#TARGET_DIRS[@]} -eq 0 ]]; then
     echo "error: no bundled/ platform directories found" >&2
     exit 1
 fi
 
 # Build once into the first target, then copy to the rest (the catalog is
 # platform-independent — it's pure SQLite).
-PRIMARY="${TARGETS[0]}"
-echo "==> Building catalog.db (${STRICT:-permissive})..."
-python3 -m etl --out "$PRIMARY" $STRICT
+PRIMARY_DIR="${TARGET_DIRS[0]}"
+PRIMARY_OUT="${PRIMARY_DIR}/catalog.db"
+rm -f "$PRIMARY_OUT"
+echo "==> Building compressed catalog (${STRICT:-permissive})..."
+python3 -m etl --out "$PRIMARY_OUT" $STRICT --compress gzip --remove-uncompressed
 
-for target in "${TARGETS[@]:1}"; do
-    cp "$PRIMARY" "$target"
-    echo "    copied to $target"
+for dir in "${TARGET_DIRS[@]:1}"; do
+    rm -f "${dir}/catalog.db"
+    cp "${PRIMARY_DIR}/catalog.db.gz" "${dir}/catalog.db.gz"
+    cp "${PRIMARY_DIR}/catalog.meta.json" "${dir}/catalog.meta.json"
+    echo "    copied catalog.db.gz + catalog.meta.json to ${dir}/"
 done
 
 echo ""
