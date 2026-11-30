@@ -149,6 +149,12 @@ type EvalTierReport struct {
 	Notes          []string               `json:"notes"`
 }
 
+// AugmentAssignment is one color slot filled on a candidate item.
+type AugmentAssignment struct {
+	Color string `json:"color"`
+	Name  string `json:"name"`
+}
+
 type EvalResult struct {
 	Success             bool                   `json:"success"`
 	ErrorMessage        string                 `json:"errorMessage,omitempty"`

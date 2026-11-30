@@ -1684,7 +1684,27 @@ func (a *App) GetSlotAlternatives(payload AlternativesPayload) (AlternativesResu
 
 	payload.OptimizationPayload = a.withExpandedRaidExclusions(payload.OptimizationPayload)
 
-	raw, err := a.runSolver(payload)
+	db, err := catalog.Open(a.activeCatalogPath())
+	if err != nil {
+		return AlternativesResult{Success: false, Slot: payload.TargetSlot, ErrorMessage: err.Error()}, err
+	}
+	defer db.Close()
+
+	payloadBytes, err := json.Marshal(payload)
+	if err != nil {
+		return AlternativesResult{Success: false, Slot: payload.TargetSlot, ErrorMessage: err.Error()}, err
+	}
+	var altReq milp.FindSlotAlternativesRequest
+	if err := json.Unmarshal(payloadBytes, &altReq); err != nil {
+		return AlternativesResult{Success: false, Slot: payload.TargetSlot, ErrorMessage: err.Error()}, err
+	}
+
+	altRes, err := milp.FindSlotAlternatives(db, altReq)
+	if err != nil {
+		return AlternativesResult{Success: false, Slot: payload.TargetSlot, ErrorMessage: err.Error()}, err
+	}
+
+	raw, err := json.Marshal(altRes)
 	if err != nil {
 		return AlternativesResult{Success: false, Slot: payload.TargetSlot, ErrorMessage: err.Error()}, err
 	}
@@ -1694,7 +1714,7 @@ func (a *App) GetSlotAlternatives(payload AlternativesPayload) (AlternativesResu
 		return AlternativesResult{
 			Success:      false,
 			Slot:         payload.TargetSlot,
-			ErrorMessage: "Could not read the solver's result: " + err.Error(),
+			ErrorMessage: "Could not read alternatives result: " + err.Error(),
 		}, err
 	}
 	if result.Slot == "" {
