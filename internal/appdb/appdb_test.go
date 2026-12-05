@@ -492,3 +492,67 @@ func TestBuildUUIDIsStableForIdenticalContent(t *testing.T) {
 		t.Error("different bytes produced one identity")
 	}
 }
+
+func TestSaveAndLoadV7AdvancedTuning(t *testing.T) {
+	db, _ := openTestDB(t)
+	cat := newFakeCatalog()
+
+	cfg := map[string]interface{}{
+		"gearset_name": "AdvancedTuningBuild",
+		"build_type":   "Melee",
+		"max_level":    34,
+		"stat_priorities": []interface{}{
+			map[string]interface{}{
+				"stat":        "constitution",
+				"tier":        1,
+				"weight":      26.0,
+				"weight_unit": "per_point",
+				"tolerance":   2.0,
+				"parity":      "even",
+				"base_score":  55,
+			},
+			map[string]interface{}{
+				"stat":           "any debuff",
+				"tier":           2,
+				"sub_selections": []interface{}{"legendary salt", "legendary dust"},
+			},
+		},
+		"bonus_equivalence_rules": []interface{}{
+			map[string]interface{}{
+				"stat": "strength", "bonus_type": "Insightful", "min_val": 5.0, "max_val": 7.0,
+			},
+		},
+		"tier_slacks":                  map[string]interface{}{"1": 0.05},
+		"reserved_augment_slots":       map[string]interface{}{"Colorless": 2, "Green": 1},
+		"enable_cross_slot_aug_repack": false,
+	}
+
+	res, err := SaveBuild(db, cat, cfg, testAppVersion)
+	if err != nil {
+		t.Fatalf("SaveBuild: %v", err)
+	}
+	loaded, err := LoadBuild(db, res.UUID)
+	if err != nil {
+		t.Fatalf("LoadBuild: %v", err)
+	}
+	prios, _ := loaded.Config["stat_priorities"].([]map[string]interface{})
+	if len(prios) != 2 {
+		t.Fatalf("expected 2 priorities, got %d", len(prios))
+	}
+	if prios[0]["weight_unit"] != "per_point" || prios[0]["parity"] != "even" || prios[0]["base_score"] != 55 {
+		t.Fatalf("priority 0 V7 fields lost: %+v", prios[0])
+	}
+	subs, _ := prios[1]["sub_selections"].([]string)
+	if len(subs) != 2 {
+		t.Fatalf("priority 1 sub_selections lost: %+v", prios[1])
+	}
+	if loaded.Config["enable_cross_slot_aug_repack"] != false {
+		t.Fatalf("expected enable_cross_slot_aug_repack=false, got %v", loaded.Config["enable_cross_slot_aug_repack"])
+	}
+	if _, ok := loaded.Config["bonus_equivalence_rules"]; !ok {
+		t.Fatalf("expected bonus_equivalence_rules to round-trip")
+	}
+	if _, ok := loaded.Config["reserved_augment_slots"]; !ok {
+		t.Fatalf("expected reserved_augment_slots to round-trip")
+	}
+}

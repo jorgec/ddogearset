@@ -176,11 +176,14 @@ export namespace main {
 	    slot: string;
 	    ml: number;
 	    isRaid: boolean;
+	    isRare?: boolean;
+	    rareSource?: string;
 	    isMinor: boolean;
 	    tierScores: Record<string, number>;
 	    objectiveScore: number;
 	    statDeltas: Record<string, number>;
 	    augments: AugmentAssignment[];
+	    relocatedAugments?: Record<string, any>;
 	    filigrees: Record<string, string[]>;
 	
 	    static createFrom(source: any = {}) {
@@ -194,11 +197,14 @@ export namespace main {
 	        this.slot = source["slot"];
 	        this.ml = source["ml"];
 	        this.isRaid = source["isRaid"];
+	        this.isRare = source["isRare"];
+	        this.rareSource = source["rareSource"];
 	        this.isMinor = source["isMinor"];
 	        this.tierScores = source["tierScores"];
 	        this.objectiveScore = source["objectiveScore"];
 	        this.statDeltas = source["statDeltas"];
 	        this.augments = this.convertValues(source["augments"], AugmentAssignment);
+	        this.relocatedAugments = source["relocatedAugments"];
 	        this.filigrees = source["filigrees"];
 	    }
 	
@@ -219,6 +225,24 @@ export namespace main {
 		    }
 		    return a;
 		}
+	}
+	export class BonusEquivalenceRule {
+	    stat: string;
+	    bonus_type: string;
+	    min_val: number;
+	    max_val: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new BonusEquivalenceRule(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.stat = source["stat"];
+	        this.bonus_type = source["bonus_type"];
+	        this.min_val = source["min_val"];
+	        this.max_val = source["max_val"];
+	    }
 	}
 	export class BaselineBonus {
 	    stat: string;
@@ -257,6 +281,12 @@ export namespace main {
 	    tier?: number;
 	    cap?: number;
 	    min_floor?: number;
+	    sub_selections?: string[];
+	    weight?: number;
+	    weight_unit?: string;
+	    tolerance?: number;
+	    parity?: string;
+	    base_score?: number;
 	    value?: number;
 	
 	    static createFrom(source: any = {}) {
@@ -269,6 +299,12 @@ export namespace main {
 	        this.tier = source["tier"];
 	        this.cap = source["cap"];
 	        this.min_floor = source["min_floor"];
+	        this.sub_selections = source["sub_selections"];
+	        this.weight = source["weight"];
+	        this.weight_unit = source["weight_unit"];
+	        this.tolerance = source["tolerance"];
+	        this.parity = source["parity"];
+	        this.base_score = source["base_score"];
 	        this.value = source["value"];
 	    }
 	}
@@ -280,6 +316,7 @@ export namespace main {
 	    swashbuckling: boolean;
 	    offhand_style: string;
 	    weapon_damage_type?: string;
+	    weapon_type?: string;
 	    caster_restrict_weapon_families: boolean;
 	    caster_spellpowers: string[];
 	    caster_schools: string[];
@@ -287,12 +324,17 @@ export namespace main {
 	    armor_restriction: string;
 	    reserved_minor_artifact_slot: string;
 	    minor_artifact_filigree_slots: number;
+	    weapon_filigree_slots?: number;
 	    exclude_gem_of_many_facets: boolean;
+	    exclude_rare_items: boolean;
 	    runearm_use: boolean;
 	    excluded_packs: string[];
 	    excluded_items?: string[];
 	    owned_item_names?: string[];
 	    raid_item_limit: number;
+	    rare_item_limit?: number;
+	    raid_augment_policy?: string;
+	    rare_augment_policy?: string;
 	    is_dino_artifact: boolean;
 	    output_filename: string;
 	    pre_equipped: Record<string, string>;
@@ -319,6 +361,10 @@ export namespace main {
 	    enable_inline_augments?: boolean;
 	    prevent_augment_ml_bump?: boolean;
 	    baseline_bonuses?: BaselineBonus[];
+	    bonus_equivalence_rules?: BonusEquivalenceRule[];
+	    tier_slacks?: Record<number, number>;
+	    reserved_augment_slots?: Record<string, number>;
+	    enable_cross_slot_aug_repack?: boolean;
 	    target_slot: string;
 	    current_item: string;
 	    equipped_items: Record<string, string>;
@@ -337,6 +383,7 @@ export namespace main {
 	        this.swashbuckling = source["swashbuckling"];
 	        this.offhand_style = source["offhand_style"];
 	        this.weapon_damage_type = source["weapon_damage_type"];
+	        this.weapon_type = source["weapon_type"];
 	        this.caster_restrict_weapon_families = source["caster_restrict_weapon_families"];
 	        this.caster_spellpowers = source["caster_spellpowers"];
 	        this.caster_schools = source["caster_schools"];
@@ -344,12 +391,17 @@ export namespace main {
 	        this.armor_restriction = source["armor_restriction"];
 	        this.reserved_minor_artifact_slot = source["reserved_minor_artifact_slot"];
 	        this.minor_artifact_filigree_slots = source["minor_artifact_filigree_slots"];
+	        this.weapon_filigree_slots = source["weapon_filigree_slots"];
 	        this.exclude_gem_of_many_facets = source["exclude_gem_of_many_facets"];
+	        this.exclude_rare_items = source["exclude_rare_items"];
 	        this.runearm_use = source["runearm_use"];
 	        this.excluded_packs = source["excluded_packs"];
 	        this.excluded_items = source["excluded_items"];
 	        this.owned_item_names = source["owned_item_names"];
 	        this.raid_item_limit = source["raid_item_limit"];
+	        this.rare_item_limit = source["rare_item_limit"];
+	        this.raid_augment_policy = source["raid_augment_policy"];
+	        this.rare_augment_policy = source["rare_augment_policy"];
 	        this.is_dino_artifact = source["is_dino_artifact"];
 	        this.output_filename = source["output_filename"];
 	        this.pre_equipped = source["pre_equipped"];
@@ -376,6 +428,10 @@ export namespace main {
 	        this.enable_inline_augments = source["enable_inline_augments"];
 	        this.prevent_augment_ml_bump = source["prevent_augment_ml_bump"];
 	        this.baseline_bonuses = this.convertValues(source["baseline_bonuses"], BaselineBonus);
+	        this.bonus_equivalence_rules = this.convertValues(source["bonus_equivalence_rules"], BonusEquivalenceRule);
+	        this.tier_slacks = source["tier_slacks"];
+	        this.reserved_augment_slots = source["reserved_augment_slots"];
+	        this.enable_cross_slot_aug_repack = source["enable_cross_slot_aug_repack"];
 	        this.target_slot = source["target_slot"];
 	        this.current_item = source["current_item"];
 	        this.equipped_items = source["equipped_items"];
@@ -440,6 +496,7 @@ export namespace main {
 		    return a;
 		}
 	}
+	
 	
 	
 	export class CatalogPackInfo {
@@ -735,6 +792,7 @@ export namespace main {
 	    swashbuckling: boolean;
 	    offhand_style: string;
 	    weapon_damage_type?: string;
+	    weapon_type?: string;
 	    caster_restrict_weapon_families: boolean;
 	    caster_spellpowers: string[];
 	    caster_schools: string[];
@@ -742,12 +800,17 @@ export namespace main {
 	    armor_restriction: string;
 	    reserved_minor_artifact_slot: string;
 	    minor_artifact_filigree_slots: number;
+	    weapon_filigree_slots?: number;
 	    exclude_gem_of_many_facets: boolean;
+	    exclude_rare_items: boolean;
 	    runearm_use: boolean;
 	    excluded_packs: string[];
 	    excluded_items?: string[];
 	    owned_item_names?: string[];
 	    raid_item_limit: number;
+	    rare_item_limit?: number;
+	    raid_augment_policy?: string;
+	    rare_augment_policy?: string;
 	    is_dino_artifact: boolean;
 	    output_filename: string;
 	    pre_equipped: Record<string, string>;
@@ -774,6 +837,10 @@ export namespace main {
 	    enable_inline_augments?: boolean;
 	    prevent_augment_ml_bump?: boolean;
 	    baseline_bonuses?: BaselineBonus[];
+	    bonus_equivalence_rules?: BonusEquivalenceRule[];
+	    tier_slacks?: Record<number, number>;
+	    reserved_augment_slots?: Record<string, number>;
+	    enable_cross_slot_aug_repack?: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new OptimizationPayload(source);
@@ -788,6 +855,7 @@ export namespace main {
 	        this.swashbuckling = source["swashbuckling"];
 	        this.offhand_style = source["offhand_style"];
 	        this.weapon_damage_type = source["weapon_damage_type"];
+	        this.weapon_type = source["weapon_type"];
 	        this.caster_restrict_weapon_families = source["caster_restrict_weapon_families"];
 	        this.caster_spellpowers = source["caster_spellpowers"];
 	        this.caster_schools = source["caster_schools"];
@@ -795,12 +863,17 @@ export namespace main {
 	        this.armor_restriction = source["armor_restriction"];
 	        this.reserved_minor_artifact_slot = source["reserved_minor_artifact_slot"];
 	        this.minor_artifact_filigree_slots = source["minor_artifact_filigree_slots"];
+	        this.weapon_filigree_slots = source["weapon_filigree_slots"];
 	        this.exclude_gem_of_many_facets = source["exclude_gem_of_many_facets"];
+	        this.exclude_rare_items = source["exclude_rare_items"];
 	        this.runearm_use = source["runearm_use"];
 	        this.excluded_packs = source["excluded_packs"];
 	        this.excluded_items = source["excluded_items"];
 	        this.owned_item_names = source["owned_item_names"];
 	        this.raid_item_limit = source["raid_item_limit"];
+	        this.rare_item_limit = source["rare_item_limit"];
+	        this.raid_augment_policy = source["raid_augment_policy"];
+	        this.rare_augment_policy = source["rare_augment_policy"];
 	        this.is_dino_artifact = source["is_dino_artifact"];
 	        this.output_filename = source["output_filename"];
 	        this.pre_equipped = source["pre_equipped"];
@@ -827,6 +900,10 @@ export namespace main {
 	        this.enable_inline_augments = source["enable_inline_augments"];
 	        this.prevent_augment_ml_bump = source["prevent_augment_ml_bump"];
 	        this.baseline_bonuses = this.convertValues(source["baseline_bonuses"], BaselineBonus);
+	        this.bonus_equivalence_rules = this.convertValues(source["bonus_equivalence_rules"], BonusEquivalenceRule);
+	        this.tier_slacks = source["tier_slacks"];
+	        this.reserved_augment_slots = source["reserved_augment_slots"];
+	        this.enable_cross_slot_aug_repack = source["enable_cross_slot_aug_repack"];
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -955,6 +1032,8 @@ export namespace main {
 	    ml: number;
 	    pack?: string;
 	    isRaid: boolean;
+	    isRare?: boolean;
+	    rareSource?: string;
 	    firstLevel: number;
 	    lastLevel: number;
 	    levels: number[];
@@ -970,6 +1049,8 @@ export namespace main {
 	        this.ml = source["ml"];
 	        this.pack = source["pack"];
 	        this.isRaid = source["isRaid"];
+	        this.isRare = source["isRare"];
+	        this.rareSource = source["rareSource"];
 	        this.firstLevel = source["firstLevel"];
 	        this.lastLevel = source["lastLevel"];
 	        this.levels = source["levels"];
@@ -1113,6 +1194,8 @@ export namespace main {
 	    gearSet: Record<string, any>;
 	    realizedStats?: Record<string, any>;
 	    activeSets?: string[];
+	    equivalentSetMembers?: Record<string, string[]>;
+	    freeAugmentSlots?: Record<string, number>;
 	    filigrees?: Record<string, string[]>;
 	    allEffects?: Record<string, any>;
 	    otherStats?: Record<string, number>;
@@ -1142,6 +1225,8 @@ export namespace main {
 	        this.gearSet = source["gearSet"];
 	        this.realizedStats = source["realizedStats"];
 	        this.activeSets = source["activeSets"];
+	        this.equivalentSetMembers = source["equivalentSetMembers"];
+	        this.freeAugmentSlots = source["freeAugmentSlots"];
 	        this.filigrees = source["filigrees"];
 	        this.allEffects = source["allEffects"];
 	        this.otherStats = source["otherStats"];
@@ -1248,6 +1333,7 @@ export namespace main {
 	    swashbuckling: boolean;
 	    offhand_style: string;
 	    weapon_damage_type?: string;
+	    weapon_type?: string;
 	    caster_restrict_weapon_families: boolean;
 	    caster_spellpowers: string[];
 	    caster_schools: string[];
@@ -1255,12 +1341,17 @@ export namespace main {
 	    armor_restriction: string;
 	    reserved_minor_artifact_slot: string;
 	    minor_artifact_filigree_slots: number;
+	    weapon_filigree_slots?: number;
 	    exclude_gem_of_many_facets: boolean;
+	    exclude_rare_items: boolean;
 	    runearm_use: boolean;
 	    excluded_packs: string[];
 	    excluded_items?: string[];
 	    owned_item_names?: string[];
 	    raid_item_limit: number;
+	    rare_item_limit?: number;
+	    raid_augment_policy?: string;
+	    rare_augment_policy?: string;
 	    is_dino_artifact: boolean;
 	    output_filename: string;
 	    pre_equipped: Record<string, string>;
@@ -1287,6 +1378,10 @@ export namespace main {
 	    enable_inline_augments?: boolean;
 	    prevent_augment_ml_bump?: boolean;
 	    baseline_bonuses?: BaselineBonus[];
+	    bonus_equivalence_rules?: BonusEquivalenceRule[];
+	    tier_slacks?: Record<number, number>;
+	    reserved_augment_slots?: Record<string, number>;
+	    enable_cross_slot_aug_repack?: boolean;
 	    ladder_breakpoints: number[];
 	    prefer_carry_forward: boolean;
 	
@@ -1303,6 +1398,7 @@ export namespace main {
 	        this.swashbuckling = source["swashbuckling"];
 	        this.offhand_style = source["offhand_style"];
 	        this.weapon_damage_type = source["weapon_damage_type"];
+	        this.weapon_type = source["weapon_type"];
 	        this.caster_restrict_weapon_families = source["caster_restrict_weapon_families"];
 	        this.caster_spellpowers = source["caster_spellpowers"];
 	        this.caster_schools = source["caster_schools"];
@@ -1310,12 +1406,17 @@ export namespace main {
 	        this.armor_restriction = source["armor_restriction"];
 	        this.reserved_minor_artifact_slot = source["reserved_minor_artifact_slot"];
 	        this.minor_artifact_filigree_slots = source["minor_artifact_filigree_slots"];
+	        this.weapon_filigree_slots = source["weapon_filigree_slots"];
 	        this.exclude_gem_of_many_facets = source["exclude_gem_of_many_facets"];
+	        this.exclude_rare_items = source["exclude_rare_items"];
 	        this.runearm_use = source["runearm_use"];
 	        this.excluded_packs = source["excluded_packs"];
 	        this.excluded_items = source["excluded_items"];
 	        this.owned_item_names = source["owned_item_names"];
 	        this.raid_item_limit = source["raid_item_limit"];
+	        this.rare_item_limit = source["rare_item_limit"];
+	        this.raid_augment_policy = source["raid_augment_policy"];
+	        this.rare_augment_policy = source["rare_augment_policy"];
 	        this.is_dino_artifact = source["is_dino_artifact"];
 	        this.output_filename = source["output_filename"];
 	        this.pre_equipped = source["pre_equipped"];
@@ -1342,6 +1443,10 @@ export namespace main {
 	        this.enable_inline_augments = source["enable_inline_augments"];
 	        this.prevent_augment_ml_bump = source["prevent_augment_ml_bump"];
 	        this.baseline_bonuses = this.convertValues(source["baseline_bonuses"], BaselineBonus);
+	        this.bonus_equivalence_rules = this.convertValues(source["bonus_equivalence_rules"], BonusEquivalenceRule);
+	        this.tier_slacks = source["tier_slacks"];
+	        this.reserved_augment_slots = source["reserved_augment_slots"];
+	        this.enable_cross_slot_aug_repack = source["enable_cross_slot_aug_repack"];
 	        this.ladder_breakpoints = source["ladder_breakpoints"];
 	        this.prefer_carry_forward = source["prefer_carry_forward"];
 	    }
@@ -1525,6 +1630,8 @@ export namespace main {
 	    pack?: string;
 	    stats?: string[];
 	    isRaid?: boolean;
+	    isRare?: boolean;
+	    rareSource?: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new StatSearchEntry(source);
@@ -1541,6 +1648,8 @@ export namespace main {
 	        this.pack = source["pack"];
 	        this.stats = source["stats"];
 	        this.isRaid = source["isRaid"];
+	        this.isRare = source["isRare"];
+	        this.rareSource = source["rareSource"];
 	    }
 	}
 	export class StatSearchResult {
@@ -1678,6 +1787,7 @@ export namespace main {
 	    swashbuckling: boolean;
 	    offhand_style: string;
 	    weapon_damage_type?: string;
+	    weapon_type?: string;
 	    caster_restrict_weapon_families: boolean;
 	    caster_spellpowers: string[];
 	    caster_schools: string[];
@@ -1685,12 +1795,17 @@ export namespace main {
 	    armor_restriction: string;
 	    reserved_minor_artifact_slot: string;
 	    minor_artifact_filigree_slots: number;
+	    weapon_filigree_slots?: number;
 	    exclude_gem_of_many_facets: boolean;
+	    exclude_rare_items: boolean;
 	    runearm_use: boolean;
 	    excluded_packs: string[];
 	    excluded_items?: string[];
 	    owned_item_names?: string[];
 	    raid_item_limit: number;
+	    rare_item_limit?: number;
+	    raid_augment_policy?: string;
+	    rare_augment_policy?: string;
 	    is_dino_artifact: boolean;
 	    output_filename: string;
 	    pre_equipped: Record<string, string>;
@@ -1717,6 +1832,10 @@ export namespace main {
 	    enable_inline_augments?: boolean;
 	    prevent_augment_ml_bump?: boolean;
 	    baseline_bonuses?: BaselineBonus[];
+	    bonus_equivalence_rules?: BonusEquivalenceRule[];
+	    tier_slacks?: Record<number, number>;
+	    reserved_augment_slots?: Record<string, number>;
+	    enable_cross_slot_aug_repack?: boolean;
 	    base_equipped: Record<string, string>;
 	    swap_slots?: string[];
 	    max_swapped_slots?: number;
@@ -1735,6 +1854,7 @@ export namespace main {
 	        this.swashbuckling = source["swashbuckling"];
 	        this.offhand_style = source["offhand_style"];
 	        this.weapon_damage_type = source["weapon_damage_type"];
+	        this.weapon_type = source["weapon_type"];
 	        this.caster_restrict_weapon_families = source["caster_restrict_weapon_families"];
 	        this.caster_spellpowers = source["caster_spellpowers"];
 	        this.caster_schools = source["caster_schools"];
@@ -1742,12 +1862,17 @@ export namespace main {
 	        this.armor_restriction = source["armor_restriction"];
 	        this.reserved_minor_artifact_slot = source["reserved_minor_artifact_slot"];
 	        this.minor_artifact_filigree_slots = source["minor_artifact_filigree_slots"];
+	        this.weapon_filigree_slots = source["weapon_filigree_slots"];
 	        this.exclude_gem_of_many_facets = source["exclude_gem_of_many_facets"];
+	        this.exclude_rare_items = source["exclude_rare_items"];
 	        this.runearm_use = source["runearm_use"];
 	        this.excluded_packs = source["excluded_packs"];
 	        this.excluded_items = source["excluded_items"];
 	        this.owned_item_names = source["owned_item_names"];
 	        this.raid_item_limit = source["raid_item_limit"];
+	        this.rare_item_limit = source["rare_item_limit"];
+	        this.raid_augment_policy = source["raid_augment_policy"];
+	        this.rare_augment_policy = source["rare_augment_policy"];
 	        this.is_dino_artifact = source["is_dino_artifact"];
 	        this.output_filename = source["output_filename"];
 	        this.pre_equipped = source["pre_equipped"];
@@ -1774,6 +1899,10 @@ export namespace main {
 	        this.enable_inline_augments = source["enable_inline_augments"];
 	        this.prevent_augment_ml_bump = source["prevent_augment_ml_bump"];
 	        this.baseline_bonuses = this.convertValues(source["baseline_bonuses"], BaselineBonus);
+	        this.bonus_equivalence_rules = this.convertValues(source["bonus_equivalence_rules"], BonusEquivalenceRule);
+	        this.tier_slacks = source["tier_slacks"];
+	        this.reserved_augment_slots = source["reserved_augment_slots"];
+	        this.enable_cross_slot_aug_repack = source["enable_cross_slot_aug_repack"];
 	        this.base_equipped = source["base_equipped"];
 	        this.swap_slots = source["swap_slots"];
 	        this.max_swapped_slots = source["max_swapped_slots"];
@@ -1924,6 +2053,9 @@ export namespace models {
 	    Description: string;
 	    Types: string[];
 	    MinLevel: number;
+	    is_rare?: boolean;
+	    is_raid?: boolean;
+	    rare_source?: string;
 	    SetBonuses: string[];
 	    SuppressSetBonus?: string;
 	    Effects: XMLEffect[];
@@ -1938,6 +2070,9 @@ export namespace models {
 	        this.Description = source["Description"];
 	        this.Types = source["Types"];
 	        this.MinLevel = source["MinLevel"];
+	        this.is_rare = source["is_rare"];
+	        this.is_raid = source["is_raid"];
+	        this.rare_source = source["rare_source"];
 	        this.SetBonuses = source["SetBonuses"];
 	        this.SuppressSetBonus = source["SuppressSetBonus"];
 	        this.Effects = this.convertValues(source["Effects"], XMLEffect);
@@ -2177,6 +2312,8 @@ export namespace models {
 	    adventure_pack?: string;
 	    wiki_url?: string;
 	    is_raid?: boolean;
+	    is_rare?: boolean;
+	    rare_source?: string;
 	    raid_name?: string;
 	
 	    static createFrom(source: any = {}) {
@@ -2215,6 +2352,8 @@ export namespace models {
 	        this.adventure_pack = source["adventure_pack"];
 	        this.wiki_url = source["wiki_url"];
 	        this.is_raid = source["is_raid"];
+	        this.is_rare = source["is_rare"];
+	        this.rare_source = source["rare_source"];
 	        this.raid_name = source["raid_name"];
 	    }
 	

@@ -416,7 +416,34 @@ func writeBuild(tx *sql.Tx, catalog Catalog, saved savedGearset,
 			armorJSON = string(b)
 		}
 	}
+	equivJSON := "[]"
+	if rawEquiv, ok := cfg["bonus_equivalence_rules"]; ok && rawEquiv != nil {
+		if b, err := json.Marshal(rawEquiv); err == nil {
+			equivJSON = string(b)
+		}
+	}
+	slacksJSON := "{}"
+	if rawSlacks, ok := cfg["tier_slacks"]; ok && rawSlacks != nil {
+		if b, err := json.Marshal(rawSlacks); err == nil {
+			slacksJSON = string(b)
+		}
+	}
+	resAugJSON := "{}"
+	if rawResAug, ok := cfg["reserved_augment_slots"]; ok && rawResAug != nil {
+		if b, err := json.Marshal(rawResAug); err == nil {
+			resAugJSON = string(b)
+		}
+	}
+	enableRepack := boolOr(cfg, "enable_cross_slot_aug_repack", true)
 
+	raidAugPol := stringOr(cfg, "raid_augment_policy", "auto")
+	if raidAugPol == "" {
+		raidAugPol = "auto"
+	}
+	rareAugPol := stringOr(cfg, "rare_augment_policy", "auto")
+	if rareAugPol == "" {
+		rareAugPol = "auto"
+	}
 	_, err := tx.Exec(`
 		INSERT INTO build (uuid, name, created_at, updated_at, app_version,
 			imported_from, max_level, build_type, weapon_style, offhand_style,
@@ -427,8 +454,11 @@ func writeBuild(tx *sql.Tx, catalog Catalog, saved savedGearset,
 			maximize_colorless_first, gear_preference,
 			armor_restrictions_json, max_asf, min_max_dex, require_centered,
 			owned_preference_mode, unowned_item_penalty, raid_item_penalty,
-			enable_set_augments, enable_inline_augments, prevent_augment_ml_bump)
-		VALUES (?,?,?,?,?, ?,?,?,?,?, ?,?,?,?, ?,?, ?,?,?, ?,?, ?,?, ?,?,?,?, ?,?,?, ?,?,?)
+			enable_set_augments, enable_inline_augments, prevent_augment_ml_bump,
+			bonus_equivalence_json, tier_slacks_json, reserved_augment_slots_json,
+			enable_cross_slot_aug_repack,
+			exclude_rare_items, rare_item_limit, raid_augment_policy, rare_augment_policy)
+		VALUES (?,?,?,?,?, ?,?,?,?,?, ?,?,?,?, ?,?, ?,?,?, ?,?, ?,?, ?,?,?,?, ?,?,?, ?,?,?, ?,?,?,?, ?,?,?,?)
 		ON CONFLICT(uuid) DO UPDATE SET
 			name = excluded.name,
 			updated_at = excluded.updated_at,
@@ -459,7 +489,15 @@ func writeBuild(tx *sql.Tx, catalog Catalog, saved savedGearset,
 			raid_item_penalty = excluded.raid_item_penalty,
 			enable_set_augments = excluded.enable_set_augments,
 			enable_inline_augments = excluded.enable_inline_augments,
-			prevent_augment_ml_bump = excluded.prevent_augment_ml_bump`,
+			prevent_augment_ml_bump = excluded.prevent_augment_ml_bump,
+			bonus_equivalence_json = excluded.bonus_equivalence_json,
+			tier_slacks_json = excluded.tier_slacks_json,
+			reserved_augment_slots_json = excluded.reserved_augment_slots_json,
+			enable_cross_slot_aug_repack = excluded.enable_cross_slot_aug_repack,
+			exclude_rare_items = excluded.exclude_rare_items,
+			rare_item_limit = excluded.rare_item_limit,
+			raid_augment_policy = excluded.raid_augment_policy,
+			rare_augment_policy = excluded.rare_augment_policy`,
 		buildUUID, name, savedAt, savedAt, fileAppVersion,
 		importedFrom,
 		intOr(cfg, "max_level", 34), stringOr(cfg, "build_type", ""),
@@ -489,6 +527,14 @@ func writeBuild(tx *sql.Tx, catalog Catalog, saved savedGearset,
 		boolOr(cfg, "enable_set_augments", false),
 		boolOr(cfg, "enable_inline_augments", false),
 		boolOr(cfg, "prevent_augment_ml_bump", false),
+		equivJSON,
+		slacksJSON,
+		resAugJSON,
+		enableRepack,
+		boolOr(cfg, "exclude_rare_items", false),
+		nullIntPtr(cfg, "rare_item_limit"),
+		raidAugPol,
+		rareAugPol,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("inserting build: %w", err)
@@ -655,9 +701,38 @@ func insertPriorities(tx *sql.Tx, buildUUID string, cfg map[string]interface{}) 
 		if mf, present := e["min_floor"]; present && mf != nil {
 			minFloor = mf
 		}
+		var weight interface{}
+		if w, present := e["weight"]; present && w != nil {
+			weight = w
+		}
+		var weightUnit interface{}
+		if wu, ok := e["weight_unit"].(string); ok && wu != "" {
+			weightUnit = wu
+		}
+		var tolerance interface{}
+		if tol, present := e["tolerance"]; present && tol != nil {
+			tolerance = tol
+		}
+		var parity interface{}
+		if par, ok := e["parity"].(string); ok && par != "" {
+			parity = par
+		}
+		var baseScore interface{}
+		if bs, present := e["base_score"]; present && bs != nil {
+			baseScore = bs
+		}
+		var subSelJSON interface{}
+		if sub, present := e["sub_selections"]; present && sub != nil {
+			if b, err := json.Marshal(sub); err == nil && string(b) != "null" && string(b) != "[]" {
+				subSelJSON = string(b)
+			}
+		}
 		if _, err := tx.Exec(
-			"INSERT INTO build_priority (build_uuid, position, raw_text, tier, cap, min_floor) VALUES (?,?,?,?,?,?)",
-			buildUUID, position, text, tier, cap, minFloor); err != nil {
+			`INSERT INTO build_priority (build_uuid, position, raw_text, tier, cap, min_floor,
+			 weight, weight_unit, tolerance, parity, base_score, sub_selections_json)
+			 VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+			buildUUID, position, text, tier, cap, minFloor,
+			weight, weightUnit, tolerance, parity, baseScore, subSelJSON); err != nil {
 			return fmt.Errorf("inserting priority %q: %w", text, err)
 		}
 		position++

@@ -35,6 +35,7 @@ SEARCH_RESTRICTION_FIELDS = (
     "weapon_style",
     "offhand_style",
     "weapon_damage_type",
+    "weapon_type",
     "reserved_minor_artifact_slot",
     "caster_restrict_weapon_families",
     "exclude_gem_of_many_facets",
@@ -285,6 +286,7 @@ def resolve_weapon_lists(parsed_data):
     weapon_style = parsed_data.get('weapon_style', 'Two Weapon Fighting')
     runearm_use = parsed_data.get('runearm_use', False)
 
+    exact_wt = str(parsed_data.get('weapon_type') or '').strip().lower()
     weapon1_eligible_types = None
     weapon2_eligible_types = None
 
@@ -292,6 +294,8 @@ def resolve_weapon_lists(parsed_data):
     # REGARDLESS of whatever weapon_style is selected — this is a blanket
     # override, not one more weapon_style branch, per explicit instruction.
     if build_type == 'Tank':
+        if exact_wt:
+            return ([exact_wt], ['large shield'], True, {exact_wt}, {'large shield'})
         return (['longsword'], ['large shield'], True, {'longsword'}, {'large shield'})
 
     twf_weapons = ['dagger', 'kukri', 'rapier', 'scimitar', 'longsword', 'khopesh', 'handwraps', 'shortsword', 'kama', 'sickle', 'battle axe', 'hand axe', 'dwarven waraxe', 'bastard sword', 'heavy mace', 'light mace', 'morningstar', 'club', 'light pick', 'heavy pick', 'warhammer']
@@ -385,6 +389,10 @@ def resolve_weapon_lists(parsed_data):
         w1_list = caster_1h
         w2_list = ['orb']
         require_weapon2 = True
+    elif weapon_style == 'Stick and Shield':
+        w1_list = caster_1h
+        w2_list = shield_types
+        require_weapon2 = True
     elif weapon_style == 'Stick and Runearm':
         w1_list = caster_1h
         w2_list = runearm_offhand
@@ -455,8 +463,15 @@ def resolve_weapon_lists(parsed_data):
     # types; picking a damage type here correctly narrows within it).
     if build_type == 'Melee':
         weapon_damage_type = parsed_data.get('weapon_damage_type')
-        if weapon_damage_type:
+        if weapon_damage_type and not exact_wt:
             weapon1_eligible_types = optimizer.weapon_types_for_damage_type(weapon_damage_type)
+
+    if build_type != 'Caster' and exact_wt:
+        w1_list = [exact_wt]
+        if build_type == 'Ranged':
+            weapon1_eligible_types = {exact_wt}
+        else:
+            weapon1_eligible_types = None
 
     # Caster craftable-family restriction (docs/CASTER_WEAPON_SELECTION_SPEC.md)
     # — opt-out toggle, default True (even for old saved files predating this
@@ -592,7 +607,7 @@ def run_recalculate(parsed_data, entries, priority_names, sets, catalog_conn,
 
     augments_by_slot = {}
     unresolved_inline_candidates = set()
-    max_level = int(parsed_data.get('max_level') or 34)
+    max_level = int(parsed_data.get('max_level') or 36)
     equipped_by_slot = {s: it for s, it in equipped}
     for slot, entry in (pre_filled_augments or {}).items():
         pairs = []
@@ -705,7 +720,7 @@ def main():
 
     parsed_data = parse_payload(payload)
 
-    cap = parsed_data.get('max_level', 34)
+    cap = parsed_data.get('max_level', 36)
     b_type = parsed_data.get('build_type', 'Melee')
 
     mode, err = normalize_mode(parsed_data)
@@ -777,6 +792,7 @@ def main():
     if parsed_data.get('is_dino_artifact', False):
         art_slot_input = (art_slot_input + ' (dino)').strip()
     art_slots = parsed_data.get('minor_artifact_filigree_slots', 4)
+    weapon_slots = parsed_data.get('weapon_filigree_slots', None)
     excluded_packs = parsed_data.get('excluded_packs', [])
     excluded_items_raw = parsed_data.get('excluded_items') or []
     excluded_items = [s.strip() for s in excluded_items_raw if s and s.strip()]
@@ -886,6 +902,7 @@ def main():
                 allow_gomf=allow_gomf,
                 art_slot_input=art_slot_input,
                 art_slots=art_slots,
+                weapon_slots=weapon_slots,
                 excluded_packs=excluded_packs,
                 excluded_items=excluded_items,
                 owned_item_names=owned_item_names,
@@ -1035,7 +1052,8 @@ def main():
                 enable_inline_augments=enable_inline_augments,
                 max_asf=max_asf,
                 prevent_augment_ml_bump=prevent_augment_ml_bump,
-                baseline_bonuses=baseline_bonuses)
+                baseline_bonuses=baseline_bonuses,
+                weapon_slots=weapon_slots)
         else:
             print(f"Solving ILP for max level {cap} (this may take a minute)...")
             result = optimizer.run_optimization(
@@ -1059,7 +1077,8 @@ def main():
                 enable_inline_augments=enable_inline_augments,
                 max_asf=max_asf,
                 prevent_augment_ml_bump=prevent_augment_ml_bump,
-                baseline_bonuses=baseline_bonuses)
+                baseline_bonuses=baseline_bonuses,
+                weapon_slots=weapon_slots)
 
         if result and result.get('success') is not False:
             final_gearset = result

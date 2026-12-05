@@ -76,12 +76,15 @@ export const SPELL_SCHOOLS = [
     'Illusion',
 ];
 
-function elementLeaves(suffix: string): StatTaxonomyLeaf[] {
-    return SPELL_ELEMENTS.map(([label, key, synonyms]) => ({
-        label,
-        stat: `${key} ${suffix}`,
-        ...(synonyms ? { synonyms } : {}),
-    }));
+function elementLeaves(suffix: string, extraSynonyms: string[] = []): StatTaxonomyLeaf[] {
+    return SPELL_ELEMENTS.map(([label, key, synonyms]) => {
+        const merged = [...(synonyms ?? []), ...extraSynonyms];
+        return {
+            label,
+            stat: `${key} ${suffix}`,
+            ...(merged.length > 0 ? { synonyms: merged } : {}),
+        };
+    });
 }
 
 // docs/CASTER_BONUS_TYPE_STATS_SPEC.md — bonus types confirmed present on
@@ -145,6 +148,14 @@ export const STAT_TAXONOMY: StatTaxonomyCategory[] = [
             { label: 'Fortitude Save', stat: 'fortitude', synonyms: ['fort save', 'saves'] },
             { label: 'Reflex Save', stat: 'reflex', synonyms: ['reflex save', 'saves'] },
             { label: 'Will Save', stat: 'will', synonyms: ['will save', 'saves'] },
+            { label: 'Fire Absorption', stat: 'fire absorption', synonyms: ['absorb', 'energy absorbance'] },
+            { label: 'Cold Absorption', stat: 'cold absorption', synonyms: ['absorb', 'energy absorbance'] },
+            { label: 'Electric Absorption', stat: 'electric absorption', synonyms: ['absorb', 'energy absorbance'] },
+            { label: 'Acid Absorption', stat: 'acid absorption', synonyms: ['absorb', 'energy absorbance'] },
+            { label: 'Force Absorption', stat: 'force absorption', synonyms: ['absorb', 'energy absorbance'] },
+            { label: 'Negative Absorption', stat: 'negative absorption', synonyms: ['absorb', 'energy absorbance'] },
+            { label: 'Light Absorption', stat: 'light absorption', synonyms: ['absorb', 'energy absorbance'] },
+            { label: 'Sonic Absorption', stat: 'sonic absorption', synonyms: ['absorb', 'energy absorbance'] },
         ],
     },
     {
@@ -154,6 +165,9 @@ export const STAT_TAXONOMY: StatTaxonomyCategory[] = [
             { label: 'Deadly', stat: 'deadly', synonyms: ['damage bonus'] },
             { label: 'Deception', stat: 'deception', synonyms: ['sneak attack', 'bluff'] },
             { label: 'Sneak Attack Damage', stat: 'sneak attack damage', synonyms: ['sneak', 'deception'] },
+            { label: 'Sneak Attack Dice', stat: 'sneak attack dice', synonyms: ['sneak', 'deception'] },
+            { label: 'Imbue Dice', stat: 'imbue dice', synonyms: ['bonus imbue dice', 'imbue'] },
+            { label: 'Helpless Damage', stat: 'helpless damage', synonyms: ['damage vs helpless', 'helpless'] },
             { label: 'Combat Mastery', stat: 'combat mastery', synonyms: ['tactical dc', 'tactics'] },
             { label: 'Stunning', stat: 'stunning', synonyms: ['stun dc', 'tactics'] },
             { label: 'Trip', stat: 'trip', synonyms: ['trip dc', 'tactics'] },
@@ -194,11 +208,11 @@ export const STAT_TAXONOMY: StatTaxonomyCategory[] = [
     },
     {
         label: 'Spell Lore (Crit Chance)',
-        children: elementLeaves('spelllore'),
+        children: elementLeaves('spelllore', ['spell crit chance', 'spell lore']),
     },
     {
         label: 'Spell Critical Damage',
-        children: elementLeaves('spellcriticaldamage'),
+        children: elementLeaves('spellcriticaldamage', ['spell crit damage', 'intensity']),
     },
     {
         label: 'Spellpower',
@@ -418,8 +432,56 @@ export const STAT_TAXONOMY: StatTaxonomyCategory[] = [
         ].sort((a, b) => a.label.localeCompare(b.label)),
     },
     {
+        label: 'Debuffs',
+        children: [
+            {
+                label: 'Any Debuff',
+                stat: 'any debuff',
+                synonyms: ['debuff', 'debuffs', 'salt', 'dust', 'ash', 'ooze', 'vulnerability'],
+                note: 'Matches any weapon or item debuff proc (Salt, Dust, Vulnerability, Ash, Ooze, Destruction, Shattermantle, etc.). Use Filter on the chip to narrow.',
+            },
+            { label: 'Legendary Salt (Slow)', stat: 'legendary salt', synonyms: ['salt', 'woeful salt'] },
+            { label: 'Legendary Dust (PRR / Hamp)', stat: 'legendary dust', synonyms: ['dust', 'woeful acid'] },
+            { label: 'Vulnerability (All Sources)', stat: 'vulnerability', synonyms: ['vuln', 'fetters of unreality', 'legendary vacuum', 'sparkhorn', 'flamebitten', 'frostbite'] },
+            { label: 'Legendary Ash (MRR / Spellpower)', stat: 'legendary ash', synonyms: ['ash', 'woeful flames'] },
+            { label: 'Legendary Ooze (PRR / MRR)', stat: 'legendary ooze', synonyms: ['ooze', 'woeful shadows'] },
+            { label: 'Destruction (AC / Fort)', stat: 'destruction', synonyms: ['improved destruction', 'miserable destruction', 'sovereign rune of destruction'] },
+            { label: 'Shattermantle (Spell Resistance)', stat: 'shattermantle', synonyms: ['improved shattermantle'] },
+            { label: 'Freezing Ice / Legendary Ice', stat: 'freezing ice', synonyms: ['legendary ice', 'woeful chill'] },
+        ],
+    },
+    {
         label: 'Procs',
         children: [
+            {
+                label: 'General (Any)',
+                children: [
+                    {
+                        label: 'Any Weapon Proc',
+                        stat: 'any weapon proc',
+                        synonyms: ['weapon proc', 'any proc', 'magma', 'attunement'],
+                        note: 'Matches any proc on a weapon or weapon-slotted augment (Magma, Alchemical Attunements, Salt, Dust, etc.).',
+                    },
+                    {
+                        label: 'Any Damage Proc',
+                        stat: 'any damage proc',
+                        synonyms: ['damage proc', 'magma', 'frostbite', 'lightning lash'],
+                        note: 'Matches any elemental or physical damage proc.',
+                    },
+                    {
+                        label: 'Any Elemental Attunement',
+                        stat: 'any elemental attunement',
+                        synonyms: ['attunement', 'alchemical', 'flamefang', 'icefang', 'sparkfang', 'meltfang'],
+                        note: 'Matches any Alchemical Fire/Water/Air/Earth Attunement.',
+                    },
+                    {
+                        label: 'Any Proc (Items & Augments)',
+                        stat: 'any proc',
+                        synonyms: ['proc'],
+                        note: 'Matches any recognized proc on any slot or augment.',
+                    },
+                ],
+            },
             // docs/PROC_EFFECTS_EXPANSION_SPEC.md — the on-spellcast/offhand
             // named procs below are all confirmed present in real
             // DDOBuilderV2 data (either a bare marker Buff Type with no
@@ -462,7 +524,6 @@ export const STAT_TAXONOMY: StatTaxonomyCategory[] = [
                 children: [
                     { label: 'Antimagic Spike', stat: 'antimagic spike', note: UNDOCUMENTED_PROC },
                     { label: 'Coronach', stat: 'coronach', note: UNDOCUMENTED_PROC },
-                    { label: 'Freezing Ice', stat: 'freezing ice', note: UNDOCUMENTED_PROC },
                     { label: 'Legendary Negation', stat: 'legendary negation', note: UNDOCUMENTED_PROC },
                     { label: 'Memory of Binding', stat: 'memory of binding', note: UNDOCUMENTED_PROC },
                     { label: 'Memory of Butchery', stat: 'memory of butchery', note: UNDOCUMENTED_PROC },
@@ -490,11 +551,6 @@ export const STAT_TAXONOMY: StatTaxonomyCategory[] = [
                     { label: 'Alchemical Air Attunement (Electric)', stat: 'alchemical air attunement', note: UNDOCUMENTED_PROC },
                     { label: 'Alchemical Earth Attunement (Acid)', stat: 'alchemical earth attunement', note: UNDOCUMENTED_PROC },
                     { label: 'Legendary Affirmation', stat: 'legendary affirmation', note: UNDOCUMENTED_PROC },
-                    { label: 'Legendary Ash', stat: 'legendary ash', note: UNDOCUMENTED_PROC },
-                    { label: 'Legendary Dust', stat: 'legendary dust', note: UNDOCUMENTED_PROC },
-                    { label: 'Legendary Ice', stat: 'legendary ice', note: UNDOCUMENTED_PROC },
-                    { label: 'Legendary Ooze', stat: 'legendary ooze', note: UNDOCUMENTED_PROC },
-                    { label: 'Legendary Salt', stat: 'legendary salt', note: UNDOCUMENTED_PROC },
                     { label: 'Legendary Vacuum', stat: 'legendary vacuum', note: UNDOCUMENTED_PROC },
                     { label: 'Paranoia', stat: 'paranoia', note: UNDOCUMENTED_PROC },
                 ],

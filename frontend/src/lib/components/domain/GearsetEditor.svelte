@@ -86,7 +86,7 @@
   
   async function fetchItems(slot: string, query: string) {
       isFetchingItems = true;
-      const maxLvl = $configStore.max_level || 34;
+      const maxLvl = $configStore.max_level || 36;
       
       try {
           const res = await GetAvailableItems(slot, maxLvl, query);
@@ -292,8 +292,9 @@
   // because the common use is "keep what I am solving for, let the solver fill
   // the slots again". Wiping those too is what New is for, and conflating the
   // two would make the safer button the destructive one.
+  // Clears the gearset (solved + equipped slots/augments/filigrees) — keeps build configuration intact.
   function clearAll() {
-      $resultStore = { success: true, timeTaken: 0, gearSet: {}, realizedStats: {}, activeSets: [], filigrees: {} } as unknown as main.ResultPayload;
+      $resultStore = null;
       $configStore.pre_equipped = {};
       $configStore.pre_filled_augments = {};
       $configStore.pre_filled_filigrees = { weapon: [], artifact: [] };
@@ -424,7 +425,7 @@
           on:click={clearAll}
           disabled={$isOptimizing}
           class="px-2 py-1 text-[11px] rounded text-steel hover:text-crimson hover:bg-carved transition-colors border border-transparent hover:border-carved disabled:opacity-50"
-          title="Clear every socket — your priorities and settings are kept"
+          title="Clear solved gearset — your configuration and manually locked items are kept"
         >Clear</button>
         <button
           on:click={startNew}

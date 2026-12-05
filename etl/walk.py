@@ -36,7 +36,12 @@ from rules.extract import (  # noqa: E402
     _item_provenance,
     _item_slots_from_node,
 )
-from rules.provenance import _all_item_name_drop_locations  # noqa: E402
+from rules.provenance import (  # noqa: E402
+    _all_item_name_drop_locations,
+    load_rarity_overrides,
+    resolve_all_augment_provenance,
+    resolve_item_rarity,
+)
 from rules.constants import WEAPON_BASE_STATS  # noqa: E402
 
 # Every priority ever needed by the catalog is "everything" — keep_unmatched
@@ -66,6 +71,8 @@ class RawItem:
     craftable_family: bool
     armor_type: Optional[str]
     drop_location: Optional[str]
+    is_rare: bool = False
+    rare_source: Optional[str] = None
 
 
 @dataclass
@@ -75,6 +82,9 @@ class RawAugment:
     raw_xml: str
     buffs: list
     min_level: int
+    is_rare: bool = False
+    is_raid: bool = False
+    rare_source: Optional[str] = None
 
 
 @dataclass
@@ -128,7 +138,10 @@ def walk_items(base_dir: str, quests_lookup: dict) -> List[RawItem]:
     raid_names = frozenset(
         qname for qname, qinfo in quests_lookup.items() if qinfo.get('is_raid'))
     raid_all_drop_locations = _all_item_name_drop_locations(base_dir)
+    overrides = load_rarity_overrides()
+    force_raid_names = (overrides.get('items') or {}).get('force_raid') or set()
     raid_memo: dict = {}
+    rare_memo: dict = {}
     out = []
 
     for item_file in sorted(glob.glob(os.path.join(base_dir, 'Items', '*.item'))):
@@ -144,7 +157,11 @@ def walk_items(base_dir: str, quests_lookup: dict) -> List[RawItem]:
                 name = item_node.findtext('Name') or 'Unknown'
                 provenance = _item_provenance(
                     item_node, name, quests_lookup, raid_names,
-                    raid_all_drop_locations, raid_memo)
+                    raid_all_drop_locations, raid_memo,
+                    force_raid_names=force_raid_names)
+                is_rare, rare_source = resolve_item_rarity(
+                    name, provenance[0], raid_all_drop_locations, rare_memo,
+                    overrides=overrides)
                 granted = _item_from_node(
                     item_node, item_file, slots, [], _ALL_WEAPON_STATS,
                     provenance, keep_unmatched=True, with_raw=True)
@@ -169,6 +186,8 @@ def walk_items(base_dir: str, quests_lookup: dict) -> List[RawItem]:
                     # tuple this loop already computed.
                     armor_type=item_node.findtext('Armor'),
                     drop_location=provenance[0] or None,
+                    is_rare=is_rare,
+                    rare_source=rare_source,
                 ))
             except Exception:
                 # A single malformed node must not abort the whole build; it
@@ -199,6 +218,13 @@ def walk_augments(base_dir: str) -> List[RawAugment]:
                     buffs=granted['buffs'], min_level=ml))
             except Exception:
                 continue
+    overrides = load_rarity_overrides()
+    prov = resolve_all_augment_provenance(out, overrides=overrides)
+    for aug in out:
+        is_rare, is_raid, rare_source = prov.get((aug.name, aug.type), (False, False, None))
+        aug.is_rare = is_rare
+        aug.is_raid = is_raid
+        aug.rare_source = rare_source
     return out
 
 

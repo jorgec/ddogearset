@@ -70,13 +70,36 @@ func ReadMeta(db *sql.DB) (Meta, error) {
 	return m, nil
 }
 
+// tableHasColumn checks PRAGMA table_info so older catalog.db files or
+// minimal test fixtures without newer columns still open cleanly.
+func tableHasColumn(db *sql.DB, table, col string) bool {
+	rows, err := db.Query(fmt.Sprintf(`PRAGMA table_info(%s)`, table))
+	if err != nil {
+		return false
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid int
+		var name, ctype string
+		var notnull int
+		var dflt sql.NullString
+		var pk int
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err == nil && name == col {
+			return true
+		}
+	}
+	return false
+}
+
 // LoadItems returns every item in the catalog, unmarshaled from raw_xml, with
-// IsRaid/PackID overlaid from the precomputed catalog column — see the
-// package doc. Candidacy fields the picker bindings need (min_level, slots)
-// are NOT applied here; this returns the full corpus, exactly as
-// services.ParseItems always did, and callers filter as before.
+// IsRaid/IsRare/RareSource/PackID overlaid from precomputed catalog columns.
 func LoadItems(db *sql.DB) ([]models.XMLItem, []string, error) {
-	rows, err := db.Query(`SELECT name, is_raid, adventure_pack, raw_xml FROM item`)
+	hasRare := tableHasColumn(db, "item", "is_rare") && tableHasColumn(db, "item", "rare_source")
+	query := `SELECT name, is_raid, adventure_pack, raw_xml FROM item`
+	if hasRare {
+		query = `SELECT name, is_raid, is_rare, COALESCE(rare_source, ''), adventure_pack, raw_xml FROM item`
+	}
+	rows, err := db.Query(query)
 	if err != nil {
 		return nil, nil, fmt.Errorf("querying items: %w", err)
 	}
@@ -85,22 +108,26 @@ func LoadItems(db *sql.DB) ([]models.XMLItem, []string, error) {
 	var items []models.XMLItem
 	var skipped []string
 	for rows.Next() {
-		var name string
-		var isRaid bool
+		var name, rareSource, rawXML string
+		var isRaid, isRare bool
 		var pack sql.NullString
-		var rawXML string
-		if err := rows.Scan(&name, &isRaid, &pack, &rawXML); err != nil {
-			return nil, nil, fmt.Errorf("scanning item row: %w", err)
+		if hasRare {
+			if err := rows.Scan(&name, &isRaid, &isRare, &rareSource, &pack, &rawXML); err != nil {
+				return nil, nil, fmt.Errorf("scanning item row: %w", err)
+			}
+		} else {
+			if err := rows.Scan(&name, &isRaid, &pack, &rawXML); err != nil {
+				return nil, nil, fmt.Errorf("scanning item row: %w", err)
+			}
 		}
 		var item models.XMLItem
 		if err := xml.Unmarshal([]byte(rawXML), &item); err != nil {
 			skipped = append(skipped, name)
 			continue
 		}
-		// is_raid comes from the catalog's own resolution (verified to match
-		// Python's raid-chain walk — see docs/0.5.0/00_ETL_START_HERE.md
-		// Phase 4). Go no longer walks the chain itself; see enrichment.go.
 		item.IsRaid = isRaid
+		item.IsRare = isRare
+		item.RareSource = rareSource
 		item.AdventurePack = pack.String
 		items = append(items, item)
 	}
@@ -111,7 +138,14 @@ func LoadItems(db *sql.DB) ([]models.XMLItem, []string, error) {
 }
 
 func LoadAugments(db *sql.DB) ([]models.XMLAugment, []string, error) {
-	rows, err := db.Query(`SELECT name, raw_xml FROM augment`)
+	hasProv := tableHasColumn(db, "augment", "is_rare") &&
+		tableHasColumn(db, "augment", "is_raid") &&
+		tableHasColumn(db, "augment", "rare_source")
+	query := `SELECT name, raw_xml FROM augment`
+	if hasProv {
+		query = `SELECT name, is_rare, is_raid, COALESCE(rare_source, ''), raw_xml FROM augment`
+	}
+	rows, err := db.Query(query)
 	if err != nil {
 		return nil, nil, fmt.Errorf("querying augments: %w", err)
 	}
@@ -120,15 +154,25 @@ func LoadAugments(db *sql.DB) ([]models.XMLAugment, []string, error) {
 	var augments []models.XMLAugment
 	var skipped []string
 	for rows.Next() {
-		var name, rawXML string
-		if err := rows.Scan(&name, &rawXML); err != nil {
-			return nil, nil, fmt.Errorf("scanning augment row: %w", err)
+		var name, rareSource, rawXML string
+		var isRare, isRaid bool
+		if hasProv {
+			if err := rows.Scan(&name, &isRare, &isRaid, &rareSource, &rawXML); err != nil {
+				return nil, nil, fmt.Errorf("scanning augment row: %w", err)
+			}
+		} else {
+			if err := rows.Scan(&name, &rawXML); err != nil {
+				return nil, nil, fmt.Errorf("scanning augment row: %w", err)
+			}
 		}
 		var aug models.XMLAugment
 		if err := xml.Unmarshal([]byte(rawXML), &aug); err != nil {
 			skipped = append(skipped, name)
 			continue
 		}
+		aug.IsRare = isRare
+		aug.IsRaid = isRaid
+		aug.RareSource = rareSource
 		augments = append(augments, aug)
 	}
 	if err := rows.Err(); err != nil {

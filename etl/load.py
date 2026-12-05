@@ -68,6 +68,8 @@ CREATE TABLE item (
     armor_type        TEXT,
     is_minor_artifact INTEGER NOT NULL DEFAULT 0,
     is_raid           INTEGER NOT NULL DEFAULT 0,
+    is_rare           INTEGER NOT NULL DEFAULT 0,
+    rare_source       TEXT,
     craftable_family  INTEGER NOT NULL DEFAULT 0,
     drop_location     TEXT,
     adventure_pack    TEXT,
@@ -100,11 +102,14 @@ CREATE TABLE item_augment_slot (
 ) WITHOUT ROWID;
 
 CREATE TABLE augment (
-    uuid      TEXT PRIMARY KEY REFERENCES source(uuid) ON DELETE CASCADE,
-    name      TEXT NOT NULL,
-    colour    TEXT NOT NULL,
-    min_level INTEGER NOT NULL DEFAULT 0,
-    raw_xml   TEXT NOT NULL
+    uuid        TEXT PRIMARY KEY REFERENCES source(uuid) ON DELETE CASCADE,
+    name        TEXT NOT NULL,
+    colour      TEXT NOT NULL,
+    min_level   INTEGER NOT NULL DEFAULT 0,
+    is_rare     INTEGER NOT NULL DEFAULT 0,
+    is_raid     INTEGER NOT NULL DEFAULT 0,
+    rare_source TEXT,
+    raw_xml     TEXT NOT NULL
 );
 CREATE INDEX augment_name_idx ON augment(name);
 
@@ -221,11 +226,13 @@ TABLES = [
     ("item", "items", [
         "uuid", "family_uuid", "tier", "name", "source_file", "min_level",
         "weapon_type", "damage_type", "armor_type", "is_minor_artifact",
-        "is_raid", "craftable_family", "drop_location", "adventure_pack",
-        "raw_xml"]),
+        "is_raid", "is_rare", "rare_source", "craftable_family",
+        "drop_location", "adventure_pack", "raw_xml"]),
     ("item_slot", "item_slots", ["item_uuid", "slot"]),
     ("item_augment_slot", "item_augment_slots", ["item_uuid", "position", "colour"]),
-    ("augment", "augments", ["uuid", "name", "colour", "min_level", "raw_xml"]),
+    ("augment", "augments", [
+        "uuid", "name", "colour", "min_level", "is_rare", "is_raid",
+        "rare_source", "raw_xml"]),
     ("gear_set", "gear_sets", ["uuid", "name", "raw_xml"]),
     ("item_set", "item_sets", ["item_uuid", "set_uuid"]),
     ("filigree_base", "filigree_bases", ["uuid", "name"]),
@@ -281,7 +288,7 @@ def _insert_many(conn: sqlite3.Connection, table: str, rows: list, columns: list
     col_list = ", ".join(columns)
     conn.executemany(
         f"INSERT INTO {table} ({col_list}) VALUES ({placeholders})",
-        [tuple(row.get(c, False if c == "is_rare" else None) for c in columns) for row in rows],
+        [tuple(row.get(c, False if c in ("is_rare", "is_raid") else None) for c in columns) for row in rows],
     )
 
 

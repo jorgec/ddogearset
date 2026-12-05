@@ -25,18 +25,234 @@ func IsProcPresenceFlagType(bType string) bool {
 	return false
 }
 
-// ProcPriorityMatch performs plain substring match against user priorities for proc flags.
-func ProcPriorityMatch(candidateText string, priorities []string) string {
-	candidate := stripWSLower(candidateText)
-	if candidate == "" {
-		return ""
+// ProcCategories maps canonical proc names (lowercase) to one of:
+// "damage", "attunement", "debuff", "cc".
+var ProcCategories = map[string]string{
+	// Damage procs
+	"bitter frostbite":                "damage",
+	"dripping with magma":             "damage",
+	"grip of venom":                   "damage",
+	"lightning lash":                  "damage",
+	"lingering acidic burn":           "damage",
+	"revel in blood":                  "damage",
+	"rippling energy":                 "damage",
+	"rupturing echo":                  "damage",
+	"inflict blight":                  "damage",
+	"eternal fire":                    "damage",
+	"eternal holy burst":              "damage",
+	"noxious venom spike":             "damage",
+	"coalesced flame":                 "damage",
+	"blunt trauma":                    "damage",
+	"shadow spike":                    "damage",
+	"sinister chill":                  "damage",
+	"cerulean wave":                   "damage",
+	"brazen brilliance":               "damage",
+	"brilliance of the shattered sun": "damage",
+	"burning glory":                   "damage",
+	"royalty's frigid response":       "damage",
+	"vulkoor's bite":                  "damage",
+	// Elemental attunements
+	"alchemical fire attunement":  "attunement",
+	"alchemical water attunement": "attunement",
+	"alchemical air attunement":   "attunement",
+	"alchemical earth attunement": "attunement",
+	// Debuffs
+	"legendary salt":        "debuff",
+	"legendary dust":        "debuff",
+	"legendary ash":         "debuff",
+	"legendary ooze":        "debuff",
+	"legendary vacuum":      "debuff",
+	"vulnerability":         "debuff",
+	"fetters of unreality":  "debuff",
+	"flamebitten":           "debuff",
+	"frostbite":             "debuff",
+	"firevulnerability":     "debuff",
+	"electricvulnerability": "debuff",
+	"coldvulnerability":     "debuff",
+	"acidvulnerability":     "debuff",
+	"improved destruction":  "debuff",
+	"destruction":           "debuff",
+	"improved shattermantle": "debuff",
+	"shattermantle":         "debuff",
+	"legendary ice":         "debuff",
+	"freezing ice":          "debuff",
+	"overwhelming despair":  "debuff",
+	"spell turmoil":         "debuff",
+	"mind tear":             "debuff",
+	"quenched":              "debuff",
+	"tendon slice":          "debuff",
+	"antimagic spike":       "debuff",
+	"legendary negation":    "debuff",
+	"legendary steam":       "debuff",
+	// Crowd Control / Utility
+	"coronach":                     "cc",
+	"memory of binding":            "cc",
+	"memory of butchery":           "cc",
+	"nightsinger":                  "cc",
+	"sound and silence":            "cc",
+	"sounding":                     "cc",
+	"spell resonance":              "cc",
+	"stone prison":                 "cc",
+	"the artblade's gift":          "cc",
+	"the mummy's gift":             "cc",
+	"vile grip of the hidden hand": "cc",
+	"titania's warmth":             "cc",
+	"paranoia":                     "cc",
+	"legendary affirmation":        "cc",
+}
+
+// ProcCanonicalTags maps a proc name to extra canonical tags (e.g. "legendary vacuum" -> "vulnerability")
+// so users searching or filtering by general debuff names match all equivalent sources.
+var ProcCanonicalTags = map[string][]string{
+	"legendary vacuum":       {"vulnerability", "vacuum"},
+	"fetters of unreality":   {"vulnerability"},
+	"flamebitten":            {"vulnerability"},
+	"frostbite":              {"vulnerability"},
+	"firevulnerability":      {"vulnerability"},
+	"electricvulnerability":  {"vulnerability"},
+	"coldvulnerability":      {"vulnerability"},
+	"acidvulnerability":      {"vulnerability"},
+	"improved destruction":   {"destruction"},
+	"improved shattermantle": {"shattermantle"},
+	"legendary salt":         {"salt"},
+	"legendary dust":         {"dust"},
+	"legendary ash":          {"ash"},
+	"legendary ooze":         {"ooze"},
+	"legendary ice":          {"freezing ice", "ice"},
+}
+
+// AugmentIsWeaponCompatible returns true if an augment's slot types indicate it can
+// be slotted into a weapon (used to scope "any weapon proc").
+func AugmentIsWeaponCompatible(augTypes []string, augName string) bool {
+	for _, t := range augTypes {
+		tl := strings.ToLower(strings.TrimSpace(t))
+		if tl == "" {
+			continue
+		}
+		if tl == "red" || tl == "purple" || tl == "orange" ||
+			strings.Contains(tl, "(weapon)") ||
+			strings.Contains(tl, "weapon:") ||
+			strings.HasPrefix(tl, "greensteel weapon") ||
+			strings.HasPrefix(tl, "thunderforged") ||
+			strings.HasPrefix(tl, "legendary alchemical") ||
+			strings.HasPrefix(tl, "sovereign rune") ||
+			tl == "sealed in fire" {
+			return true
+		}
 	}
+	return false
+}
+
+func resolveProcInfo(candidateText string) (canonical string, category string, tags []string) {
+	candNorm := stripWSLower(candidateText)
+	if candNorm == "" {
+		return "", "", nil
+	}
+	// Exact / longest-key match against ProcCategories (handles "Legendary Vile Grip of the Hidden Hand" -> "vile grip of the hidden hand")
+	bestKey := ""
+	for k := range ProcCategories {
+		if strings.Contains(candNorm, stripWSLower(k)) {
+			if len(k) > len(bestKey) {
+				bestKey = k
+			}
+		}
+	}
+	if bestKey == "" {
+		return strings.ToLower(strings.TrimSpace(candidateText)), "", nil
+	}
+	cat := ProcCategories[bestKey]
+	tagSet := map[string]bool{bestKey: true}
+	var outTags []string
+	outTags = append(outTags, bestKey)
+	for _, t := range ProcCanonicalTags[bestKey] {
+		if !tagSet[t] {
+			tagSet[t] = true
+			outTags = append(outTags, t)
+		}
+	}
+	return bestKey, cat, outTags
+}
+
+// ProcPriorityMatches returns all user priorities matched by candidateText,
+// supporting exact proc names, canonical debuff tags ("vulnerability", "salt", "dust", ...),
+// and wildcard priorities ("any proc", "any weapon proc", "any damage proc",
+// "any elemental attunement", "any debuff") with optional sub_selections OR-filtering.
+func ProcPriorityMatches(candidateText string, priorities []string, isWeaponSource bool, subSelections map[string][]string) []string {
+	candNorm := stripWSLower(candidateText)
+	if candNorm == "" {
+		return nil
+	}
+	canon, cat, tags := resolveProcInfo(candidateText)
+
+	matchesSubSelection := func(subs []string) bool {
+		if len(subs) == 0 {
+			return true
+		}
+		for _, sub := range subs {
+			subNorm := stripWSLower(sub)
+			if subNorm == "" {
+				continue
+			}
+			if strings.Contains(candNorm, subNorm) {
+				return true
+			}
+			for _, t := range tags {
+				if strings.Contains(stripWSLower(t), subNorm) || strings.Contains(subNorm, stripWSLower(t)) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+
+	var out []string
+	seen := make(map[string]bool)
 	for _, p := range priorities {
 		pBase := StripCapSuffix(p)
+		pClean := strings.ToLower(strings.TrimSpace(pBase))
 		pNorm := stripWSLower(pBase)
-		if pNorm != "" && strings.Contains(candidate, pNorm) {
-			return pBase
+		if pNorm == "" || seen[pBase] {
+			continue
 		}
+
+		matched := false
+		switch pClean {
+		case "any proc":
+			matched = canon != "" && matchesSubSelection(subSelections[pClean])
+		case "any weapon proc":
+			matched = isWeaponSource && canon != "" && matchesSubSelection(subSelections[pClean])
+		case "any damage proc":
+			matched = cat == "damage" && matchesSubSelection(subSelections[pClean])
+		case "any elemental attunement":
+			matched = cat == "attunement" && matchesSubSelection(subSelections[pClean])
+		case "any debuff", "debuff", "debuffs":
+			matched = cat == "debuff" && matchesSubSelection(subSelections[pClean])
+		default:
+			if strings.Contains(candNorm, pNorm) {
+				matched = true
+			} else {
+				for _, t := range tags {
+					if stripWSLower(t) == pNorm {
+						matched = true
+						break
+					}
+				}
+			}
+		}
+
+		if matched {
+			seen[pBase] = true
+			out = append(out, pBase)
+		}
+	}
+	return out
+}
+
+// ProcPriorityMatch performs plain substring match against user priorities for proc flags.
+func ProcPriorityMatch(candidateText string, priorities []string) string {
+	matches := ProcPriorityMatches(candidateText, priorities, true, nil)
+	if len(matches) > 0 {
+		return matches[0]
 	}
 	return ""
 }
@@ -89,7 +305,7 @@ var ElementSpellTerms = map[string]elementTerms{
 	"fire": {
 		Power:   []string{"combustion", "fire spellpower", "power of the firestorm", "powerofthefirestorm", "power of the flames of darkness", "power of the flames of purity"},
 		Lore:    []string{"firelore", "fire lore", "firestorm lore", "purifying flame lore"},
-		CritDmg: []string{"fireintensity"},
+		CritDmg: []string{"fireintensity", "fire intensity"},
 	},
 	"electric": {
 		Power:   []string{"magnetism", "electric spellpower", "electric spell power", "powerofthefrozenstorm", "power of the firestorm", "power of the thunderstorm", "power of the frozen thunderstorm"},
@@ -102,8 +318,8 @@ var ElementSpellTerms = map[string]elementTerms{
 		CritDmg: []string{"acid intensity"},
 	},
 	"poison": {
-		Power:   []string{"poison spellpower", "poisonspellpower", "poweroftheblight"},
-		Lore:    []string{"poisonlore", "poison lore", "blightedlore"},
+		Power:   []string{"poison spellpower", "poisonspellpower", "poweroftheblight", "power of the blight", "power of the moonlit haunt", "powerofthemoonlithaunt"},
+		Lore:    []string{"poisonlore", "poison lore", "blightedlore", "blighted lore", "moonlit haunt lore", "moonlithauntlore"},
 		CritDmg: []string{"poison spellcriticaldamage"},
 	},
 	"sonic": {
@@ -117,8 +333,8 @@ var ElementSpellTerms = map[string]elementTerms{
 		CritDmg: []string{"healingintensity"},
 	},
 	"negative": {
-		Power:   []string{"nullification", "negative spellpower", "negative spell power", "powerofthefrozendepths", "power of the flames of darkness", "powerofthedarkrestoration", "power of the moonlit haunt"},
-		Lore:    []string{"voidlore", "void lore", "voidlorenumeral", "nullificationlore", "darkrestorationlore", "moonlit haunt lore"},
+		Power:   []string{"nullification", "negative spellpower", "negative spell power", "powerofthefrozendepths", "power of the flames of darkness", "powerofthedarkrestoration", "power of the moonlit haunt", "powerofthemoonlithaunt", "poweroftheblight", "power of the blight"},
+		Lore:    []string{"voidlore", "void lore", "voidlorenumeral", "nullificationlore", "darkrestorationlore", "moonlit haunt lore", "moonlithauntlore", "blightedlore", "blighted lore"},
 		CritDmg: []string{"voidintensity"},
 	},
 	"light": {
@@ -152,18 +368,18 @@ var ElementSpellTerms = map[string]elementTerms{
 		CritDmg: []string{"rust spellcriticaldamage", "repairintensity"},
 	},
 	"force": {
-		Power:   []string{"impulse", "force spellpower", "force spell power"},
-		Lore:    []string{"kineticlore", "kinetic lore", "forcelore"},
+		Power:   []string{"impulse", "force spellpower", "force spell power", "power of the moonlit haunt", "powerofthemoonlithaunt"},
+		Lore:    []string{"kineticlore", "kinetic lore", "forcelore", "moonlit haunt lore", "moonlithauntlore"},
 		CritDmg: []string{"kineticintensity"},
 	},
 	"impulse": {
-		Power:   []string{"impulse", "force spellpower", "force spell power"},
-		Lore:    []string{"kineticlore", "kinetic lore", "forcelore"},
+		Power:   []string{"impulse", "force spellpower", "force spell power", "power of the moonlit haunt", "powerofthemoonlithaunt"},
+		Lore:    []string{"kineticlore", "kinetic lore", "forcelore", "moonlit haunt lore", "moonlithauntlore"},
 		CritDmg: []string{"kineticintensity"},
 	},
 	"physical": {
-		Power:   []string{"physical spellpower", "impulse"},
-		Lore:    []string{"physical spelllore", "kineticlore"},
+		Power:   []string{"physical spellpower", "impulse", "power of the moonlit haunt", "powerofthemoonlithaunt"},
+		Lore:    []string{"physical spelllore", "kineticlore", "moonlit haunt lore", "moonlithauntlore"},
 		CritDmg: []string{"physical spellcriticaldamage", "kineticintensity"},
 	},
 	"good": {
@@ -172,8 +388,8 @@ var ElementSpellTerms = map[string]elementTerms{
 		CritDmg: []string{"good spellcriticaldamage"},
 	},
 	"evil": {
-		Power:   []string{"evil spellpower"},
-		Lore:    []string{"evil spelllore"},
+		Power:   []string{"evil spellpower", "poweroftheblight", "power of the blight"},
+		Lore:    []string{"evil spelllore", "blightedlore", "blighted lore"},
 		CritDmg: []string{"evil spellcriticaldamage"},
 	},
 	"lawful": {
@@ -246,6 +462,23 @@ func MatchTerms(pClean string) (direct []string, implied []string) {
 		direct = append(direct, "combatmastery", "combat mastery", "all tacticaldc")
 	case "sneak attack attack":
 		direct = append(direct, "sneakattackattack", "deception", "sneak attack")
+	case "sneak attack damage":
+		direct = append(direct, "sneakattackdamage", "sneak attack damage")
+	case "sneak attack dice":
+		direct = append(direct, "sneakattackdice", "sneak attack dice")
+	case "deception":
+		direct = append(direct, "deception", "improved deception", "sneakattackdamage")
+	case "imbue dice", "bonus imbue dice":
+		direct = append(direct, "imbuedice", "imbue dice", "bonus imbue dice")
+	case "helpless damage", "damage vs helpless":
+		direct = append(direct, "helplessdamage", "helpless damage", "damage vs helpless")
+	}
+
+	if strings.HasSuffix(pClean, " absorption") {
+		ele := strings.TrimSpace(strings.TrimSuffix(pClean, " absorption"))
+		if ele != "" {
+			direct = append(direct, ele+" energyabsorbance", ele+"energyabsorbance", ele+" absorption")
+		}
 	}
 
 	if strings.Contains(pClean, "spell power") || strings.Contains(pClean, "spellpower") {
@@ -355,7 +588,8 @@ func NormalizeAllStatNames(typ, item, desc string, priorities []string, bonusTyp
 	isDodgeCap := strings.Contains(typL, "dodgecap")
 	isDodgeBypass := strings.Contains(typL, "dodgebypass")
 	isNegAmp := strings.Contains(typL, "negativehealingamplification") || strings.Contains(typL, "negativeamplification")
-	isHPPct := strings.Contains(typL, "hitpointspercent")
+	isHPPct := strings.Contains(typL, "hitpointspercent") || typL == "legendary conditioning"
+	isAllAbilitiesBuff := typL == "profane well rounded" || (typL == "abilitybonus" && itemL == "all")
 	isUniversalSpellLore := typL == "spelllore" && (itemL == "" || itemL == "iii" || itemL == "vi")
 
 	combined := strings.ToLower(itemL + " " + typL + " " + descL)
@@ -431,6 +665,22 @@ func NormalizeAllStatNames(typ, item, desc string, priorities []string, bonusTyp
 		if (pClean == "all saves" || pClean == "saves") && typL == "resistance" && itemL == "" {
 			directMatches = append(directMatches, pBase)
 			continue
+		}
+
+		if isAllAbilitiesBuff {
+			switch pClean {
+			case "strength", "dexterity", "constitution", "intelligence", "wisdom", "charisma", "all abilities", "ability scores":
+				directMatches = append(directMatches, pBase)
+				continue
+			}
+		}
+
+		if typL == "legendary conditioning" {
+			switch pClean {
+			case "hit points %", "hp %", "hit points percent", "hp percent", "hitpointspercent", "hitpoints percent":
+				directMatches = append(directMatches, pBase)
+				continue
+			}
 		}
 
 		direct, implied := MatchTerms(pClean)

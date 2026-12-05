@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"goGearset/internal/models"
 )
 
 func resolveOrUnpackTestCatalog(t *testing.T) string {
@@ -109,7 +111,7 @@ func TestInspectDDOBuildFile_YingsMonk(t *testing.T) {
 	}
 }
 
-func TestInspectDDOBuildFile_MaetrimMultiBuildClampsTo34(t *testing.T) {
+func TestInspectDDOBuildFile_MaetrimMultiBuildClampsTo36(t *testing.T) {
 	path := filepath.Join("data", "ddobuilder", "Output", "Example Builds", "Maetrim_EndGameHandwrapsMonk.DDOBuild")
 	if _, err := os.Stat(path); err != nil {
 		t.Skipf("example build %s not present: %v", path, err)
@@ -127,8 +129,8 @@ func TestInspectDDOBuildFile_MaetrimMultiBuildClampsTo34(t *testing.T) {
 	if top.Level < 34 {
 		t.Errorf("expected highest-level build first, got level=%d", top.Level)
 	}
-	if top.ClampedLevel > 34 {
-		t.Errorf("expected ClampedLevel <= 34, got %d", top.ClampedLevel)
+	if top.ClampedLevel > 36 {
+		t.Errorf("expected ClampedLevel <= 36, got %d", top.ClampedLevel)
 	}
 	if !top.IsActiveGear {
 		t.Errorf("expected active gearset sorted first among level %d snapshots, got %q", top.Level, top.GearsetName)
@@ -159,8 +161,8 @@ func TestExportDDOBuildClipboardAndXMLRoundTrip(t *testing.T) {
 	if !strings.Contains(clip, "Helm: Legendary Dread Stalker's Skullcap") {
 		t.Errorf("clipboard missing Helm line:\n%s", clip)
 	}
-	if !strings.Contains(clip, " - Green: Sapphire of Greater Heroism") {
-		t.Errorf("clipboard missing Green augment line:\n%s", clip)
+	if !strings.Contains(clip, " - Green: +4 Morale Bonus to Attack Rolls, Saving Throws, and Skill Checks. (ML 28)") {
+		t.Errorf("clipboard missing Green augment description line:\n%s", clip)
 	}
 	if !strings.Contains(clip, "Ring1: ") || !strings.Contains(clip, "Weapon: ") {
 		t.Errorf("clipboard missing Ring1/Weapon labels:\n%s", clip)
@@ -213,5 +215,39 @@ func TestExportDDOBuildClipboardAndXMLRoundTrip(t *testing.T) {
 	}
 	if len(foundPatched.Filigrees["weapon"]) != len(first.Filigrees["weapon"]) {
 		t.Errorf("round-trip weapon filigrees = %d, want %d", len(foundPatched.Filigrees["weapon"]), len(first.Filigrees["weapon"]))
+	}
+}
+
+func TestResolveAugmentLevelAndIndex(t *testing.T) {
+	snap := &CatalogSnapshot{
+		Augments: []models.XMLAugment{
+			{
+				Name:     "Diamond of Intelligence",
+				MinLevel: 0,
+				RawXML:   "<ChooseLevel /><Levels size=\"10\">1 4 8 12 16 20 24 28 32 36</Levels>",
+			},
+			{
+				Name:     "Sapphire of Defense +36",
+				MinLevel: 32,
+				RawXML:   "<MinLevel>32</MinLevel>",
+			},
+		},
+		AugmentsByName: map[string]int{
+			"Diamond of Intelligence": 0,
+			"Sapphire of Defense +36": 1,
+		},
+	}
+
+	if lvl, idx := resolveAugmentLevelAndIndex(snap, "Diamond of Intelligence", 34); lvl != 32 || idx != 8 {
+		t.Errorf("ML 34 Diamond of Intelligence: got lvl=%d idx=%d, want 32, 8", lvl, idx)
+	}
+	if lvl, idx := resolveAugmentLevelAndIndex(snap, "Diamond of Intelligence", 36); lvl != 36 || idx != 9 {
+		t.Errorf("ML 36 Diamond of Intelligence: got lvl=%d idx=%d, want 36, 9", lvl, idx)
+	}
+	if lvl, idx := resolveAugmentLevelAndIndex(snap, "Diamond of Intelligence", 0); lvl != 36 || idx != 9 {
+		t.Errorf("unset MaxLevel Diamond of Intelligence: got lvl=%d idx=%d, want 36, 9", lvl, idx)
+	}
+	if lvl, idx := resolveAugmentLevelAndIndex(snap, "Sapphire of Defense +36", 34); lvl != 32 || idx != 0 {
+		t.Errorf("fixed-ML augment: got lvl=%d idx=%d, want 32, 0", lvl, idx)
 	}
 }

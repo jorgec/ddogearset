@@ -10,6 +10,7 @@
     ARCHETYPE_ELEMENTS,
     ARCHETYPE_SCHOOLS,
     MAIN_STAT_OPTIONS,
+    weaponTypesForMartialStyle,
     composeArchetypePriorities,
     applyArchetypePriorities,
     type ArchetypePreset,
@@ -21,12 +22,21 @@
   let selectedElements: string[] = [];
   let selectedSchools: string[] = [];
   let selectedMainStat: string = ARCHETYPE_PRESETS[0].defaultMainStat;
+  let selectedDamageType: string = ARCHETYPE_PRESETS[0].weaponDamageType ?? '';
+  let selectedWeaponType: string = ARCHETYPE_PRESETS[0].weaponType ?? '';
+  let selectedOffhandStyle: string = ARCHETYPE_PRESETS[0].offhandStyle ?? 'Empty';
+  let selectedCasterWeaponStyle: string = 'Stick and Orb';
   let includeSpellLore = true;
   let includeSurvivability = true;
   let applyProfileDefaults = true;
   let lastSyncedBuildType = '';
 
   $: selectedPreset = ARCHETYPE_PRESETS.find((p) => p.id === selectedId) ?? ARCHETYPE_PRESETS[0];
+  $: presetWeaponOptions = weaponTypesForMartialStyle(
+    selectedPreset.buildType,
+    selectedPreset.weaponStyle,
+    Boolean(selectedPreset.swashbuckling)
+  );
 
   // When the user switches top-level Build Type, default the visible archetype card to match.
   $: if ($configStore.build_type !== lastSyncedBuildType) {
@@ -42,6 +52,10 @@
   function selectPreset(preset: ArchetypePreset) {
     selectedId = preset.id;
     selectedMainStat = preset.defaultMainStat;
+    selectedDamageType = preset.weaponDamageType ?? '';
+    selectedWeaponType = preset.weaponType ?? '';
+    selectedOffhandStyle = preset.offhandStyle ?? 'Empty';
+    selectedCasterWeaponStyle = preset.buildType === 'Caster' ? preset.weaponStyle : 'Stick and Orb';
     selectedElements = [...(preset.defaultElements ?? [])];
     selectedSchools = [...(preset.defaultSchools ?? [])];
     includeSpellLore = Boolean(preset.isCaster || (preset.defaultElements?.length ?? 0) > 0);
@@ -53,9 +67,16 @@
 
   function syncBuildProfile(preset: ArchetypePreset) {
     $configStore.build_type = preset.buildType;
-    $configStore.weapon_style = preset.weaponStyle;
-    $configStore.offhand_style = preset.offhandStyle ?? ($configStore.offhand_style || 'Empty');
+    $configStore.weapon_style =
+      preset.buildType === 'Caster' ? selectedCasterWeaponStyle : preset.weaponStyle;
+    $configStore.offhand_style =
+      preset.weaponStyle === 'Single Weapon Fighting'
+        ? selectedOffhandStyle
+        : (preset.offhandStyle ?? ($configStore.offhand_style || 'Empty'));
     $configStore.swashbuckling = Boolean(preset.swashbuckling);
+    $configStore.weapon_damage_type = preset.buildType === 'Melee' ? selectedDamageType : '';
+    $configStore.weapon_type = preset.buildType !== 'Caster' ? selectedWeaponType : '';
+    $configStore.require_centered = Boolean(preset.requireCentered);
     if (preset.armorRestriction) {
       $configStore.armor_restriction = preset.armorRestriction;
       const armorMap: Record<string, string[]> = {
@@ -67,9 +88,12 @@
       };
       $configStore.armor_restrictions = armorMap[preset.armorRestriction] ?? [];
     }
-    if (preset.runearmUse !== undefined) {
-      $configStore.runearm_use = preset.runearmUse;
-    }
+    $configStore.runearm_use =
+      Boolean(preset.runearmUse) ||
+      (preset.buildType === 'Caster' &&
+        (selectedCasterWeaponStyle === 'Stick and Runearm' ||
+          selectedCasterWeaponStyle === 'Crossbow and Runearm')) ||
+      (preset.weaponStyle === 'Single Weapon Fighting' && selectedOffhandStyle === 'Runearm');
   }
 
   function runApply(mode: 'merge' | 'replace') {
@@ -132,7 +156,7 @@
 <div class="space-y-4">
   <div class="flex flex-wrap items-center justify-between gap-2">
     <p class="text-[11px] text-steel">
-      Pick a role archetype, customize element/main stat/spell school if needed, then apply cleanly into Tiers 1–5.
+      Pick a DDO build template, set your main stat or spell element, and load a ready-made priority list into Tiers 1–5.
     </p>
     <label class="flex items-center gap-1.5 text-[11px] text-steel cursor-pointer select-none">
       <input
@@ -157,6 +181,11 @@
           <span class="text-xs font-semibold text-vellum truncate">{preset.name}</span>
           <span class="shrink-0 rounded px-1.5 py-0.5 text-[9px] uppercase tracking-wider bg-carved/70 text-steel">{preset.buildType}</span>
         </div>
+        {#if preset.mainHandLabel || preset.offhandLabel}
+          <p class="mt-0.5 text-[10px] text-gold/85 truncate">
+            {[preset.mainHandLabel ? `MH: ${preset.mainHandLabel}` : null, preset.offhandLabel ? `OH: ${preset.offhandLabel}` : null].filter(Boolean).join(' · ')}
+          </p>
+        {/if}
         <p class="mt-1 text-[10px] text-steel/85 leading-snug line-clamp-2">{preset.description}</p>
       </button>
     {/each}
@@ -200,6 +229,84 @@
         {/if}
       </div>
     </div>
+
+    {#if selectedPreset.buildType === 'Caster'}
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1 border-t border-carved/60">
+        <div class="space-y-1">
+          <label class="text-xs font-medium text-vellum" for="archetype-caster-style">Weapon &amp; Offhand Style</label>
+          <select
+            id="archetype-caster-style"
+            bind:value={selectedCasterWeaponStyle}
+            class="flex h-9 w-full rounded-md border border-input bg-obsidian px-2.5 text-xs text-vellum focus:outline-none focus:border-gold"
+          >
+            <option value="Stick and Orb">Stick and Orb</option>
+            <option value="Stick and Shield">Stick and Shield (Buckler / Small / Large / Tower)</option>
+            <option value="Dual Caster">Dual Caster (Two 1H Sticks)</option>
+            <option value="Stick and Runearm">Stick and Runearm</option>
+            <option value="Crossbow and Runearm">Crossbow and Runearm</option>
+            <option value="Quarterstaff">Quarterstaff</option>
+            <option value="Two-Handed Weapon">Two-Handed Weapon</option>
+            <option value="Any">Any</option>
+          </select>
+        </div>
+      </div>
+    {:else if presetWeaponOptions.length > 0}
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1 border-t border-carved/60">
+        <div class="space-y-1">
+          <label class="text-xs font-medium text-vellum" for="archetype-weapon-type">Main-Hand Weapon (Exact)</label>
+          <select
+            id="archetype-weapon-type"
+            bind:value={selectedWeaponType}
+            class="flex h-9 w-full rounded-md border border-input bg-obsidian px-2.5 text-xs text-vellum focus:outline-none focus:border-gold"
+          >
+            <option value="">Any ({selectedPreset.weaponStyle})</option>
+            {#each presetWeaponOptions as wt}
+              <option value={wt}>{wt}</option>
+            {/each}
+          </select>
+        </div>
+
+        {#if selectedPreset.buildType === 'Melee'}
+          <div class="space-y-1">
+            <label class="text-xs font-medium text-vellum" for="archetype-damage-type">Main-Hand Weapon Damage Type</label>
+            <select
+              id="archetype-damage-type"
+              bind:value={selectedDamageType}
+              class="flex h-9 w-full rounded-md border border-input bg-obsidian px-2.5 text-xs text-vellum focus:outline-none focus:border-gold"
+            >
+              <option value="">Any</option>
+              <option value="Slashing">Slashing (Longsword / Kukri / Falchion / Axe)</option>
+              <option value="Piercing">Piercing (Dagger / Rapier / Shortsword / Pick)</option>
+              <option value="Bludgeoning">Bludgeoning (Handwraps / Warhammer / Maul)</option>
+            </select>
+          </div>
+        {/if}
+
+        {#if selectedPreset.weaponStyle === 'Single Weapon Fighting'}
+          <div class="space-y-1">
+            <label class="text-xs font-medium text-vellum" for="archetype-offhand-style">Offhand Equipment</label>
+            <select
+              id="archetype-offhand-style"
+              bind:value={selectedOffhandStyle}
+              class="flex h-9 w-full rounded-md border border-input bg-obsidian px-2.5 text-xs text-vellum focus:outline-none focus:border-gold"
+            >
+              <option value="Empty">Empty Hand</option>
+              <option value="Orb">Orb</option>
+              <option value="Buckler">Buckler</option>
+              <option value="Shield">Shield (Small / Large / Tower)</option>
+              <option value="Runearm">Rune Arm</option>
+            </select>
+          </div>
+        {:else if selectedPreset.buildType === 'Melee'}
+          <div class="space-y-1">
+            <span class="text-xs font-medium text-vellum block">Offhand Equipment</span>
+            <p class="flex h-9 items-center rounded-md border border-carved/60 bg-obsidian/40 px-2.5 text-xs text-steel">
+              {selectedPreset.offhandLabel ?? (selectedPreset.weaponStyle === 'Two Weapon Fighting' ? 'Offhand 1H Weapon' : 'None')}
+            </p>
+          </div>
+        {/if}
+      </div>
+    {/if}
 
     {#if selectedPreset.isCaster || selectedElements.length > 0 || selectedSchools.length > 0}
       <div class="space-y-1.5">

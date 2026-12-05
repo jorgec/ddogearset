@@ -12,6 +12,7 @@
   import { fly, fade } from 'svelte/transition';
   import ItemDetail from './ItemDetail.svelte';
   import { labelForStat } from '$lib/data/statTaxonomy';
+  import { rareSourceLabel } from '$lib/data/provenance';
   import { recalculateCurrentGearset } from '$lib/services/recalculate';
 
   export let targetSlot: string;
@@ -104,6 +105,14 @@
     const previousAugments = $configStore.pre_filled_augments?.[targetSlot]
       ? { ...($configStore.pre_filled_augments[targetSlot] as Record<string, string>) }
       : undefined;
+    const previousAllAugments: Record<string, Record<string, string>> = {};
+    if (alt.relocatedAugments) {
+      for (const rSlot of Object.keys(alt.relocatedAugments)) {
+        if ($configStore.pre_filled_augments?.[rSlot]) {
+          previousAllAugments[rSlot] = { ...($configStore.pre_filled_augments[rSlot] as Record<string, string>) };
+        }
+      }
+    }
     const previousFiligreesWeapon = [...($configStore.pre_filled_filigrees?.weapon ?? [])];
     const previousFiligreesArtifact = [...($configStore.pre_filled_filigrees?.artifact ?? [])];
 
@@ -121,6 +130,15 @@
       $configStore.pre_filled_augments[targetSlot] = augMap;
     } else {
       delete $configStore.pre_filled_augments[targetSlot];
+    }
+    if (alt.relocatedAugments) {
+      for (const [rSlot, list] of Object.entries(alt.relocatedAugments)) {
+        const rMap: Record<string, string> = {};
+        for (const a of list) rMap[a.color] = a.name;
+        if (Object.keys(rMap).length > 0) {
+          $configStore.pre_filled_augments[rSlot] = rMap;
+        }
+      }
     }
     if (alt.filigrees?.weapon?.length) {
       $configStore.pre_filled_filigrees.weapon = alt.filigrees.weapon;
@@ -152,6 +170,15 @@
             $configStore.pre_filled_augments[targetSlot] = previousAugments;
           } else {
             delete $configStore.pre_filled_augments[targetSlot];
+          }
+          if (alt.relocatedAugments) {
+            for (const rSlot of Object.keys(alt.relocatedAugments)) {
+              if (previousAllAugments[rSlot]) {
+                $configStore.pre_filled_augments[rSlot] = previousAllAugments[rSlot];
+              } else {
+                delete $configStore.pre_filled_augments[rSlot];
+              }
+            }
           }
           $configStore.pre_filled_filigrees.weapon = previousFiligreesWeapon;
           $configStore.pre_filled_filigrees.artifact = previousFiligreesArtifact;
@@ -313,7 +340,7 @@
                     {/if}
                   </div>
                   <span class="text-xs text-muted-foreground shrink-0">
-                    ML {alt.ml}{alt.isRaid ? ' · Raid' : ''}{alt.isMinor ? ' · Minor Artifact' : ''}
+                    ML {alt.ml}{alt.isRaid ? ' · Raid' : ''}{alt.isRare ? ' · Rare' : ''}{alt.isMinor ? ' · Minor Artifact' : ''}
                   </span>
                 </div>
 

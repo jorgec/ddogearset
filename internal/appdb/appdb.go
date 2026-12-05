@@ -39,7 +39,7 @@ func nowRFC3339() string { return time.Now().UTC().Format(time.RFC3339) }
 // version cannot be migrated, only guessed at, and this one is expected to
 // outlive many app versions. Same reasoning as catalog_meta's versioning
 // (schema §5.1.1), applied to the database that actually matters.
-const SchemaVersion = 6
+const SchemaVersion = 8
 
 // DDL mirrors docs/0.5.0/01_CATALOG_AND_APP_SCHEMA.md §5.2. Where this and the
 // document disagree, the document is the spec and this is the bug.

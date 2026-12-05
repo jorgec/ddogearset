@@ -136,8 +136,11 @@ type CreateModelOptions struct {
 	Filigrees              []rules.FiligreeRecord
 	Entries                []rules.PriorityEntry
 	ArtSlots               *int
+	WeaponSlots            *int
 	RequiredSlots          []string
 	RaidItemLimit          *int
+	RareItemLimit          *int
+	RaidAugmentPolicy      string
 	PreEquipped            map[string]string
 	PreFilledAugments      map[string]interface{}
 	PreFilledFiligrees     map[string][]string
@@ -160,6 +163,9 @@ type CreateModelOptions struct {
 	SwapConfig             *SwapConfig
 	CarryForwardItems      []string
 	PreferCarryForward     bool
+	BonusEquivalenceRules  []rules.BonusEquivalenceRule
+	TierSlacks             map[int]float64
+	ReservedAugmentSlots   map[string]int
 }
 
 // Model holds the compiled MILP builder and variable mappings for solving and reconciliation.
@@ -227,4 +233,12 @@ type Model struct {
 	CompatAugSets        map[string]map[int]bool
 	LockedItemColorUsed  map[int]map[string]int
 	PinnedInlineChoices  map[InlineKey]string
+
+	EquivTieBonus   LinExpr
+	ParityTieBonus  LinExpr
+	PerPointTiers   map[int]bool
+	PerPointTierUB  map[int]float64
+	TierSlacks      map[int]float64
+	StatExprs       map[string]LinExpr
+	ToleranceByStat map[string]float64
 }

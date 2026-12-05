@@ -10,6 +10,7 @@
     type TroveOwnedItem,
   } from '$lib/store';
   import { fetchItem, fetchAugment, fetchFiligree } from '$lib/services/itemCatalog';
+  import { rareSourceLabel } from '$lib/data/provenance';
   import { openWikiSearch } from '$lib/wiki';
   import { BuildIDForCurrentConfig, UpdateBuildChecklist } from '../../../../wailsjs/go/main/App';
 
@@ -37,6 +38,8 @@
     dropLocations: string[];
     pack: string | null;
     isRaid: boolean;
+    isRare?: boolean;
+    rareSource?: string;
   }
 
   let entries: ChecklistEntry[] = [];
@@ -78,6 +81,8 @@
       const slotDetail = slotDetails?.[slot];
       const pack = slotDetail?.item?.pack ?? null;
       const isRaid = slotDetail?.item?.is_raid ?? false;
+      const isRare = slotDetail?.item?.is_rare ?? false;
+      const rareSource = slotDetail?.item?.rare_source;
 
       let dropLocations: string[] = [];
       try {
@@ -98,6 +103,8 @@
         dropLocations,
         pack,
         isRaid,
+        isRare,
+        rareSource,
       });
 
       for (const aug of slotDetail?.augments ?? []) {
@@ -252,7 +259,7 @@
       lines.push(`## Farm / Craft Needed (${farmNeeded.length})`);
       for (const e of farmNeeded) {
         const drop = e.dropLocations?.[0];
-        lines.push(`- [ ] ${e.name} [${e.sublabel}]${e.isRaid ? ' (Raid)' : ''}${drop ? ` — ${drop}` : ''}`);
+        lines.push(`- [ ] ${e.name} [${e.sublabel}]${e.isRaid ? ' (Raid)' : ''}${e.isRare ? ' (Rare)' : ''}${drop ? ` — ${drop}` : ''}`);
       }
       lines.push('');
     }
@@ -349,6 +356,12 @@
                           </span>
                           {#if entry.isRaid}
                             <span class="shrink-0 rounded px-1 py-0.5 text-[9px] font-semibold bg-gold/20 text-gold border border-gold/30">Raid</span>
+                          {/if}
+                          {#if entry.isRare}
+                            <span
+                              class="shrink-0 rounded px-1 py-0.5 text-[9px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30"
+                              title={rareSourceLabel(entry.rareSource)}
+                            >Rare</span>
                           {/if}
                         </div>
 

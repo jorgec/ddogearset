@@ -59,6 +59,7 @@
                 (e) =>
                     e.label.toLowerCase().includes(searchTerm) ||
                     e.stat.toLowerCase().includes(searchTerm) ||
+                    e.path.toLowerCase().includes(searchTerm) ||
                     (e.synonyms ?? []).some((s) => s.toLowerCase().includes(searchTerm))
             )
           : [];
@@ -99,6 +100,7 @@
   role="dialog"
   aria-modal="true"
   aria-label="Add a stat"
+  tabindex="-1"
   on:click|self={() => dispatch('close')}
 >
   <div class="w-full max-w-xl mx-4 rounded-lg border border-border bg-popover text-popover-foreground shadow-2xl p-5 space-y-4 max-h-[85vh] flex flex-col">

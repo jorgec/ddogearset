@@ -140,6 +140,8 @@ type XMLItem struct {
 	AdventurePack string `xml:"-" json:"adventure_pack,omitempty"`
 	WikiURL  string `xml:"-" json:"wiki_url,omitempty"`
 	IsRaid   bool   `xml:"-" json:"is_raid,omitempty"`
+	IsRare   bool   `xml:"-" json:"is_rare,omitempty"`
+	RareSource string `xml:"-" json:"rare_source,omitempty"`
 	RaidName string `xml:"-" json:"raid_name,omitempty"`
 }
 
@@ -163,6 +165,9 @@ type XMLAugment struct {
 	Description      string      `xml:"Description"`
 	Types            []string    `xml:"Type"`
 	MinLevel         int         `xml:"MinLevel"`
+	IsRare           bool        `xml:"-" json:"is_rare,omitempty"`
+	IsRaid           bool        `xml:"-" json:"is_raid,omitempty"`
+	RareSource       string      `xml:"-" json:"rare_source,omitempty"`
 	SetBonuses       []string    `xml:"SetBonus"`
 	SuppressSetBonus *string     `xml:"SuppressSetBonus"`
 	Effects          []XMLEffect `xml:"Effect"`
@@ -235,10 +240,12 @@ type Item struct {
 	DropLocations []string `json:"drop_locations"`
 
 	// Phase 2 Enriched Data
-	PackID   string `json:"pack_id"`
-	WikiURL  string `json:"wiki_url"`
-	IsRaid   bool   `json:"is_raid"`
-	RaidName string `json:"raid_name,omitempty"`
+	PackID     string `json:"pack_id"`
+	WikiURL    string `json:"wiki_url"`
+	IsRaid     bool   `json:"is_raid"`
+	IsRare     bool   `json:"is_rare,omitempty"`
+	RareSource string `json:"rare_source,omitempty"`
+	RaidName   string `json:"raid_name,omitempty"`
 }
 
 // Set represents the finalized Set structure

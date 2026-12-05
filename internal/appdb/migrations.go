@@ -22,6 +22,8 @@ var migrations = []struct {
 	{to: 4, sql: schemaV4DDL},
 	{to: 5, sql: schemaV5DDL},
 	{to: 6, sql: schemaV6DDL},
+	{to: 7, sql: schemaV7DDL},
+	{to: 8, sql: schemaV8DDL},
 }
 
 // runHistoryDDL adds run history — 0.5.1 Phase 6, schema doc §5.2.
@@ -205,6 +207,31 @@ CREATE TABLE build_baseline_bonus (
     source     TEXT    NOT NULL DEFAULT '',
     PRIMARY KEY (build_uuid, position)
 ) WITHOUT ROWID;
+`
+
+// schemaV7DDL persists Advanced Tuning rules (equivalence ranges, tier slacks,
+// reserved augment slots, cross-slot repack toggle, and per-priority weights,
+// tolerances, even/odd parity, and proc/debuff sub-selections).
+const schemaV7DDL = `
+ALTER TABLE build ADD COLUMN bonus_equivalence_json TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE build ADD COLUMN tier_slacks_json TEXT NOT NULL DEFAULT '{}';
+ALTER TABLE build ADD COLUMN reserved_augment_slots_json TEXT NOT NULL DEFAULT '{}';
+ALTER TABLE build ADD COLUMN enable_cross_slot_aug_repack INTEGER NOT NULL DEFAULT 1;
+
+ALTER TABLE build_priority ADD COLUMN weight REAL;
+ALTER TABLE build_priority ADD COLUMN weight_unit TEXT;
+ALTER TABLE build_priority ADD COLUMN tolerance REAL;
+ALTER TABLE build_priority ADD COLUMN parity TEXT;
+ALTER TABLE build_priority ADD COLUMN base_score INTEGER;
+ALTER TABLE build_priority ADD COLUMN sub_selections_json TEXT;
+`
+
+// schemaV8DDL persists rare-drop & raid-augment exclusion preferences.
+const schemaV8DDL = `
+ALTER TABLE build ADD COLUMN exclude_rare_items INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE build ADD COLUMN rare_item_limit INTEGER;
+ALTER TABLE build ADD COLUMN raid_augment_policy TEXT NOT NULL DEFAULT 'auto';
+ALTER TABLE build ADD COLUMN rare_augment_policy TEXT NOT NULL DEFAULT 'auto';
 `
 
 // applyMigrations moves an existing app.db forward to SchemaVersion.

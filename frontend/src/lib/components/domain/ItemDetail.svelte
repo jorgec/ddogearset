@@ -12,6 +12,7 @@
   //          (`slotDetail`), never from us recomputing stacking rules.
 
   import { createEventDispatcher } from 'svelte';
+  import { rareSourceLabel } from '$lib/data/provenance';
   import {
       configStore,
       resultStore,
@@ -279,7 +280,7 @@
   async function fetchAugments(type: string, query: string) {
       isFetchingAugments = true;
       try {
-          availableAugments = (await GetAvailableAugments(type, $configStore.max_level || 34, query)) || [];
+          availableAugments = (await GetAvailableAugments(type, $configStore.max_level || 36, query)) || [];
       } catch (e) {
           console.error(e);
       } finally {
@@ -886,11 +887,21 @@
                than asserting the unverified "not a raid" (a raid item whose
                chain this app's two signals don't happen to catch would
                otherwise render a false negative badge). -->
-          {#if item.is_raid}
-            <div>
-              <span class="inline-flex items-center rounded px-1.5 py-0.5 text-xs font-medium bg-gold/20 text-gold border border-gold/30">
-                Raid Item{item.raid_name ? `: ${item.raid_name}` : ''}
-              </span>
+          {#if item.is_raid || item.is_rare}
+            <div class="flex flex-wrap gap-1.5">
+              {#if item.is_raid}
+                <span class="inline-flex items-center rounded px-1.5 py-0.5 text-xs font-medium bg-gold/20 text-gold border border-gold/30">
+                  Raid Item{item.raid_name ? `: ${item.raid_name}` : ''}
+                </span>
+              {/if}
+              {#if item.is_rare}
+                <span
+                  class="inline-flex items-center rounded px-1.5 py-0.5 text-xs font-medium bg-amber-500/15 text-amber-300 border border-amber-500/30"
+                  title={rareSourceLabel(item.rare_source)}
+                >
+                  Rare: {rareSourceLabel(item.rare_source)}
+                </span>
+              {/if}
             </div>
           {/if}
         </div>

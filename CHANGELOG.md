@@ -7,6 +7,34 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ---
 
+## [0.7.0] — 2026-12-06
+
+### Added
+
+- **Go-native HiGHS solver.** Replaced the Python/GLPK subprocess solver with an
+  embedded Go-native `libhighs` MILP solver (`internal/highs`, `internal/milp`,
+  `internal/rules`), including native Go slot-alternatives evaluation.
+- **Windows amd64 build support.** Added `build-windows.sh` and bundled
+  `highs.dll` for cross-compiling self-contained Windows releases.
+- **Leveling ladder, share codes, and DDOBuilder build import.** Added
+  level-by-level gear progression, compact build share codes, and `.ddobuild`
+  import support.
+- **Rarity & raid provenance controls.** Added item/augment rarity and raid
+  provenance tracking (`etl/rarity_overrides.json`), rare item limits and
+  exclusions, and raid/rare augment policies.
+- **Advanced tuning modal & archetype/taxonomy updates.** Consolidated solver
+  tuning options into `AdvancedTuningModal` and expanded archetypes, stat sets,
+  and stat taxonomy.
+
+### Fixed
+
+- **Build history & catalog storage.** Preserved build run history across saves,
+  added `app.db` schema v3 migration, resolved saved UUIDs against the active
+  catalog with orphan surfacing, and enabled SQLite `VACUUM` / `DELETE` journal
+  mode for smaller bundled catalogs.
+- **Frontend locks & hydration.** Fixed filigree lock tracking, store hydration,
+  and slot-alternatives execution.
+
 ## [0.6.1] — 2026-08-28
 
 ### Added

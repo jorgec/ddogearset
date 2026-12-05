@@ -91,35 +91,61 @@ type SolveItem struct {
 
 // SolveItemsRequest configures ParseItemsForSolve.
 type SolveItemsRequest struct {
-	MaxML                int
-	MinML                *int
-	Priorities           []string
-	AllowedArmor         string
-	AllowedArmorTypes    []string
-	AllowedW1            []string
-	AllowedW2            []string
-	AllowGoMF            bool
-	ArtSlotInput         string
-	ExcludedPacks        []string
-	PreEquippedNames     []string
-	OwnedNames           []string // nil => no owned filter
-	ExcludedItems        []string
-	MaxASF               *int
-	MinMaxDex            *int
-	RequireCentered      bool
-	IncludeInline        bool
-	ExtraMinMLExempt     []string
+	MaxML                 int
+	MinML                 *int
+	Priorities            []string
+	PrioritySubSelections map[string][]string
+	AllowedArmor          string
+	AllowedArmorTypes     []string
+	AllowedW1             []string
+	AllowedW2             []string
+	AllowGoMF             bool
+	ArtSlotInput          string
+	ExcludedPacks         []string
+	PreEquippedNames      []string
+	OwnedNames            []string // nil => no owned filter
+	BypassRareOwnedNames  []string // owned items that bypass exclude_rare_items even in all/prefer mode
+	ExcludedItems         []string
+	ExcludeRareItems      bool
+	MaxASF                *int
+	MinMaxDex             *int
+	RequireCentered       bool
+	IncludeInline         bool
+	ExtraMinMLExempt      []string
 }
 
 // SolveAugmentsRequest configures ParseAugmentsForSolve.
 type SolveAugmentsRequest struct {
-	MaxML             int
-	MinML             *int
-	Priorities        []string
-	PreFilledNames    []string
-	OwnedNames        []string // nil => no owned filter
-	MaxLevel          *int
-	IncludeSetAugs    bool
+	MaxML                 int
+	MinML                 *int
+	Priorities            []string
+	PrioritySubSelections map[string][]string
+	PreFilledNames        []string
+	OwnedNames            []string // nil => no owned filter
+	BypassRareOwnedNames  []string // owned augments that bypass exclude_rare/raid_augments
+	ExcludeRareAugments   bool
+	ExcludeRaidAugments   bool
+	MaxLevel              *int
+	IncludeSetAugs        bool
+}
+
+func tableHasColumn(db *sql.DB, table, col string) bool {
+	rows, err := db.Query(fmt.Sprintf("PRAGMA table_info(%s)", table))
+	if err != nil {
+		return false
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid int
+		var name, ctype string
+		var notnull int
+		var dflt sql.NullString
+		var pk int
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err == nil && name == col {
+			return true
+		}
+	}
+	return false
 }
 
 type rawBuffRow struct {
@@ -197,7 +223,7 @@ type xmlSolveInlineItem struct {
 	ItemAugments []xmlSolveInlineItemAug `xml:"ItemAugment"`
 }
 
-func parseInlineSlotsFromXML(rawXML string, priorities []string, maxML int) ([]InlineSlot, []string, bool) {
+func parseInlineSlotsFromXML(rawXML string, priorities []string, subSelections map[string][]string, isWeaponSource bool, maxML int) ([]InlineSlot, []string, bool) {
 	var parsed xmlSolveInlineItem
 	if err := xml.Unmarshal([]byte(rawXML), &parsed); err != nil {
 		return nil, nil, false
@@ -234,7 +260,7 @@ func parseInlineSlotsFromXML(rawXML string, priorities []string, maxML int) ([]I
 				}
 				rawTarget := strings.Join(ef.Items, ",")
 				for _, rt := range ef.Types {
-					buffs = append(buffs, evalBuffs(rt, rawTarget, ef.Bonus, amt, priorities, nil, false)...)
+					buffs = append(buffs, evalBuffsEx(rt, rawTarget, ef.Bonus, amt, priorities, nil, false, isWeaponSource, subSelections)...)
 				}
 			}
 			nameL := strings.ToLower(optName)
@@ -246,14 +272,14 @@ func parseInlineSlotsFromXML(rawXML string, priorities []string, maxML int) ([]I
 				}
 			}
 			if !hasProc && ProcZeroEffectAugmentNames[nameL] {
-				if ps := ProcPriorityMatch(optName, priorities); ps != "" {
+				for _, ps := range ProcPriorityMatches(optName, priorities, isWeaponSource, subSelections) {
 					buffs = append(buffs, Buff{Stat: ps, BonusType: ProcBonusType, Value: 1})
 					hasProc = true
 				}
 			}
 			if !hasProc {
 				if alias, ok := ProcAugmentAliases[nameL]; ok {
-					if ps := ProcPriorityMatch(alias, priorities); ps != "" {
+					for _, ps := range ProcPriorityMatches(alias, priorities, isWeaponSource, subSelections) {
 						buffs = append(buffs, Buff{Stat: ps, BonusType: ProcBonusType, Value: 1})
 					}
 				}
@@ -344,6 +370,15 @@ func resolvePackClosure(
 	delete(visiting, name)
 	memo[name] = packs
 	return packs
+}
+
+// IsDiscontinuedItem reports whether an item's drop_location belongs to
+// content that no longer drops in-game (e.g. pre-U57 Temple of Elemental
+// Evil Part One / Part Two chest loot).
+func IsDiscontinuedItem(dropLocation string) bool {
+	dl := strings.ToLower(strings.TrimSpace(dropLocation))
+	return strings.HasPrefix(dl, "temple of elemental evil part one") ||
+		strings.HasPrefix(dl, "temple of elemental evil part two")
 }
 
 // ParseItemsForSolve loads and filters items from catalog.db for MILP optimization.
@@ -438,7 +473,12 @@ func ParseItemsForSolve(db *sql.DB, req SolveItemsRequest) ([]SolveItem, error) 
 		}
 	}
 
-	query := "SELECT uuid, name, source_file, min_level, weapon_type, damage_type, armor_type, is_minor_artifact, is_raid, craftable_family, adventure_pack, COALESCE(drop_location, ''), " + xmlExpr + " FROM item"
+	hasRare := tableHasColumn(db, "item", "is_rare") && tableHasColumn(db, "item", "rare_source")
+	rareCols := ""
+	if hasRare {
+		rareCols = ", is_rare, COALESCE(rare_source, '')"
+	}
+	query := "SELECT uuid, name, source_file, min_level, weapon_type, damage_type, armor_type, is_minor_artifact, is_raid" + rareCols + ", craftable_family, adventure_pack, COALESCE(drop_location, ''), " + xmlExpr + " FROM item"
 	if len(whereClauses) > 0 {
 		query += " WHERE " + strings.Join(whereClauses, " AND ")
 	}
@@ -449,23 +489,29 @@ func ParseItemsForSolve(db *sql.DB, req SolveItemsRequest) ([]SolveItem, error) 
 	defer rows.Close()
 
 	type rawEntry struct {
-		uuid, name, file, weaponType, damageType, armorType, dropLoc, armorXML string
-		pack                                                                 *string
-		ml, asf                                                              int
-		mdb                                                                  *int
-		minor, isRaid, craftFam, hasASF                                      bool
-		slots, augments, sets                                                []string
-		rawBuffs                                                             []rawBuffRow
-		inlineSlots                                                          []InlineSlot
+		uuid, name, file, weaponType, damageType, armorType, dropLoc, armorXML, rareSource string
+		pack                                                                             *string
+		ml, asf                                                                          int
+		mdb                                                                              *int
+		minor, isRaid, isRare, craftFam, hasASF                                          bool
+		slots, augments, sets                                                            []string
+		rawBuffs                                                                         []rawBuffRow
+		inlineSlots                                                                      []InlineSlot
 	}
 	rawItems := make(map[string]*rawEntry)
 	var rawUUIDs []string
 	for rows.Next() {
-		var u, nm, sf, dl, ax string
+		var u, nm, sf, dl, ax, rs string
 		var wt, dt, at, pk sql.NullString
-		var ml, im, ir, cf int
-		if err := rows.Scan(&u, &nm, &sf, &ml, &wt, &dt, &at, &im, &ir, &cf, &pk, &dl, &ax); err != nil {
-			return nil, err
+		var ml, im, ir, irare, cf int
+		if hasRare {
+			if err := rows.Scan(&u, &nm, &sf, &ml, &wt, &dt, &at, &im, &ir, &irare, &rs, &cf, &pk, &dl, &ax); err != nil {
+				return nil, err
+			}
+		} else {
+			if err := rows.Scan(&u, &nm, &sf, &ml, &wt, &dt, &at, &im, &ir, &cf, &pk, &dl, &ax); err != nil {
+				return nil, err
+			}
 		}
 		var packPtr *string
 		if pk.Valid {
@@ -475,7 +521,7 @@ func ParseItemsForSolve(db *sql.DB, req SolveItemsRequest) ([]SolveItem, error) 
 		rawItems[u] = &rawEntry{
 			uuid: u, name: nm, file: sf, ml: ml,
 			weaponType: wt.String, damageType: dt.String, armorType: at.String,
-			minor: im != 0, isRaid: ir != 0, craftFam: cf != 0,
+			minor: im != 0, isRaid: ir != 0, isRare: irare != 0, rareSource: rs, craftFam: cf != 0,
 			pack: packPtr, dropLoc: dl, armorXML: ax,
 		}
 		rawUUIDs = append(rawUUIDs, u)
@@ -551,6 +597,18 @@ func ParseItemsForSolve(db *sql.DB, req SolveItemsRequest) ([]SolveItem, error) 
 		artSlotInput = ""
 	}
 
+	bypassRareOwned := make(map[string]bool, len(req.BypassRareOwnedNames)+len(req.OwnedNames))
+	for _, n := range req.BypassRareOwnedNames {
+		if nl := strings.ToLower(strings.TrimSpace(n)); nl != "" {
+			bypassRareOwned[nl] = true
+		}
+	}
+	for _, n := range req.OwnedNames {
+		if nl := strings.ToLower(strings.TrimSpace(n)); nl != "" {
+			bypassRareOwned[nl] = true
+		}
+	}
+
 	packMemo := make(map[string]map[string]bool)
 	surviving := make(map[string]*rawEntry)
 	var survUUIDs []string
@@ -567,6 +625,12 @@ func ParseItemsForSolve(db *sql.DB, req SolveItemsRequest) ([]SolveItem, error) 
 				continue
 			}
 			if excludedLower[nameL] {
+				continue
+			}
+			if IsDiscontinuedItem(it.dropLoc) {
+				continue
+			}
+			if req.ExcludeRareItems && it.isRare && !bypassRareOwned[nameL] {
 				continue
 			}
 		}
@@ -741,7 +805,8 @@ func ParseItemsForSolve(db *sql.DB, req SolveItemsRequest) ([]SolveItem, error) 
 			for inRows.Next() {
 				var iu, rx string
 				if err := inRows.Scan(&iu, &rx); err == nil && surviving[iu] != nil {
-					slotsParsed, directSets, hasOverride := parseInlineSlotsFromXML(rx, req.Priorities, req.MaxML)
+					isWpn := containsString(surviving[iu].slots, "Weapon1") || containsString(surviving[iu].slots, "Weapon2")
+					slotsParsed, directSets, hasOverride := parseInlineSlotsFromXML(rx, req.Priorities, req.PrioritySubSelections, isWpn, req.MaxML)
 					if len(slotsParsed) > 0 {
 						surviving[iu].inlineSlots = slotsParsed
 					}
@@ -758,9 +823,10 @@ func ParseItemsForSolve(db *sql.DB, req SolveItemsRequest) ([]SolveItem, error) 
 	out := make([]SolveItem, 0, len(survUUIDs))
 	for _, u := range survUUIDs {
 		it := surviving[u]
+		isWpn := containsString(it.slots, "Weapon1") || containsString(it.slots, "Weapon2")
 		var buffs []Buff
 		for _, rb := range it.rawBuffs {
-			buffs = append(buffs, evalBuffs(rb.rawType, rb.rawTarget, rb.bonusType, rb.value, req.Priorities, wantedWpn, false)...)
+			buffs = append(buffs, evalBuffsEx(rb.rawType, rb.rawTarget, rb.bonusType, rb.value, req.Priorities, wantedWpn, false, isWpn, req.PrioritySubSelections)...)
 		}
 		asfVal := 0
 		if it.hasASF {
@@ -769,7 +835,8 @@ func ParseItemsForSolve(db *sql.DB, req SolveItemsRequest) ([]SolveItem, error) 
 		out = append(out, SolveItem{
 			ItemRecord: ItemRecord{
 				Name: it.name, File: it.file, ML: it.ml, Slots: it.slots,
-				Buffs: buffs, Sets: it.sets, Minor: it.minor, IsRaid: it.isRaid, Pack: it.pack,
+				Buffs: buffs, Sets: it.sets, Minor: it.minor, IsRaid: it.isRaid,
+				IsRare: it.isRare, RareSource: it.rareSource, Pack: it.pack,
 			},
 			Augments:        it.augments,
 			WeaponType:      it.weaponType,
@@ -840,7 +907,14 @@ func ParseAugmentsForSolve(db *sql.DB, req SolveAugmentsRequest) ([]AugmentRecor
 		}
 	}
 
-	query := "SELECT uuid, name, COALESCE(colour, ''), min_level, COALESCE(raw_xml, '') FROM augment"
+	hasAugProv := tableHasColumn(db, "augment", "is_rare") &&
+		tableHasColumn(db, "augment", "is_raid") &&
+		tableHasColumn(db, "augment", "rare_source")
+	augProvCols := ""
+	if hasAugProv {
+		augProvCols = ", is_rare, is_raid, COALESCE(rare_source, '')"
+	}
+	query := "SELECT uuid, name, COALESCE(colour, ''), min_level" + augProvCols + ", COALESCE(raw_xml, '') FROM augment"
 	if !tooManyPre {
 		query += " WHERE " + strings.Join(clauses, " OR ")
 	}
@@ -857,22 +931,30 @@ func ParseAugmentsForSolve(db *sql.DB, req SolveAugmentsRequest) ([]AugmentRecor
 	defer rows.Close()
 
 	type rawAug struct {
-		uuid, name, colour, rawXML string
-		types                      []string
-		ml                         int
-		rawBuffs                   []rawBuffRow
+		uuid, name, colour, rareSource, rawXML string
+		types                                  []string
+		ml                                     int
+		isRare, isRaid                         bool
+		rawBuffs                               []rawBuffRow
 	}
 	rawAugs := make(map[string]*rawAug)
 	var augUUIDs []string
 	for rows.Next() {
-		var u, nm, col, rx string
-		var ml int
-		if err := rows.Scan(&u, &nm, &col, &ml, &rx); err != nil {
-			return nil, err
+		var u, nm, col, rs, rx string
+		var ml, irare, iraid int
+		if hasAugProv {
+			if err := rows.Scan(&u, &nm, &col, &ml, &irare, &iraid, &rs, &rx); err != nil {
+				return nil, err
+			}
+		} else {
+			if err := rows.Scan(&u, &nm, &col, &ml, &rx); err != nil {
+				return nil, err
+			}
 		}
 		meta := parseAugmentXMLMeta(rx, col)
 		rawAugs[u] = &rawAug{
-			uuid: u, name: nm, colour: col, rawXML: rx,
+			uuid: u, name: nm, colour: col, rareSource: rs, rawXML: rx,
+			isRare: irare != 0, isRaid: iraid != 0,
 			types: meta.Types, ml: effectiveAugmentML(nm, ml),
 		}
 		augUUIDs = append(augUUIDs, u)
@@ -905,6 +987,18 @@ func ParseAugmentsForSolve(db *sql.DB, req SolveAugmentsRequest) ([]AugmentRecor
 		efRows.Close()
 	}
 
+	bypassRareAug := make(map[string]bool, len(req.BypassRareOwnedNames)+len(req.OwnedNames))
+	for _, n := range req.BypassRareOwnedNames {
+		if nl := strings.ToLower(strings.TrimSpace(n)); nl != "" {
+			bypassRareAug[nl] = true
+		}
+	}
+	for _, n := range req.OwnedNames {
+		if nl := strings.ToLower(strings.TrimSpace(n)); nl != "" {
+			bypassRareAug[nl] = true
+		}
+	}
+
 	out := make([]AugmentRecord, 0, len(augUUIDs))
 	for _, u := range augUUIDs {
 		a := rawAugs[u]
@@ -912,6 +1006,14 @@ func ParseAugmentsForSolve(db *sql.DB, req SolveAugmentsRequest) ([]AugmentRecor
 		isPre := preFilledLower[nameL]
 		if !isPre && ownedLower != nil && !ownedLower[nameL] {
 			continue
+		}
+		if !isPre && !bypassRareAug[nameL] {
+			if req.ExcludeRareAugments && a.isRare {
+				continue
+			}
+			if req.ExcludeRaidAugments && a.isRaid {
+				continue
+			}
 		}
 
 		meta := parseAugmentXMLMeta(a.rawXML, a.colour)
@@ -924,6 +1026,7 @@ func ParseAugmentsForSolve(db *sql.DB, req SolveAugmentsRequest) ([]AugmentRecor
 		}
 
 		var buffs []Buff
+		isWpnAug := AugmentIsWeaponCompatible(a.types, a.name)
 		for _, rb := range a.rawBuffs {
 			effVal := rb.value
 			if isLevelScaled {
@@ -933,7 +1036,7 @@ func ParseAugmentsForSolve(db *sql.DB, req SolveAugmentsRequest) ([]AugmentRecor
 					effVal = lv1
 				}
 			}
-			buffs = append(buffs, evalBuffs(rb.rawType, rb.rawTarget, rb.bonusType, effVal, req.Priorities, nil, false)...)
+			buffs = append(buffs, evalBuffsEx(rb.rawType, rb.rawTarget, rb.bonusType, effVal, req.Priorities, nil, false, isWpnAug, req.PrioritySubSelections)...)
 		}
 
 		var augSets []string
@@ -975,14 +1078,14 @@ func ParseAugmentsForSolve(db *sql.DB, req SolveAugmentsRequest) ([]AugmentRecor
 			}
 		}
 		if !hasProc && ProcZeroEffectAugmentNames[nameL] {
-			if ps := ProcPriorityMatch(a.name, req.Priorities); ps != "" {
+			for _, ps := range ProcPriorityMatches(a.name, req.Priorities, isWpnAug, req.PrioritySubSelections) {
 				buffs = append(buffs, Buff{Stat: ps, BonusType: ProcBonusType, Value: 1})
 				hasProc = true
 			}
 		}
 		if !hasProc {
 			if alias, ok := ProcAugmentAliases[nameL]; ok {
-				if ps := ProcPriorityMatch(alias, req.Priorities); ps != "" {
+				for _, ps := range ProcPriorityMatches(alias, req.Priorities, isWpnAug, req.PrioritySubSelections) {
 					buffs = append(buffs, Buff{Stat: ps, BonusType: ProcBonusType, Value: 1})
 				}
 			}
@@ -1000,6 +1103,9 @@ func ParseAugmentsForSolve(db *sql.DB, req SolveAugmentsRequest) ([]AugmentRecor
 				Buffs:            buffs,
 				Sets:             augSets,
 				SuppressSetBonus: augSuppress,
+				IsRare:           a.isRare,
+				IsRaid:           a.isRaid,
+				RareSource:       a.rareSource,
 				ML:               effML,
 			})
 		}

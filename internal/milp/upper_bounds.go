@@ -19,7 +19,10 @@ func clamp(v, lo, hi float64) float64 {
 	return v
 }
 
-// ComputeTierWeights computes {tier: {stat: weight}} where each tier's weights sum to 1.0.
+// ComputeTierWeights computes {tier: {stat: weight}}.
+// For ranked/auto tiers, each tier's weights sum to 1.0 (using custom Weights when
+// provided, or the default 0.6 * 0.4^i decay). For "per_point" tiers, raw weights
+// are preserved so 1 point of stat S contributes exactly Weight[S] to G_t.
 func ComputeTierWeights(entries []rules.PriorityEntry) map[int]map[string]float64 {
 	byTier := make(map[int][]rules.PriorityEntry)
 	for _, e := range entries {
@@ -30,10 +33,40 @@ func ComputeTierWeights(entries []rules.PriorityEntry) map[int]map[string]float6
 		ordered := make([]rules.PriorityEntry, len(list))
 		copy(ordered, list)
 		sort.SliceStable(ordered, func(i, j int) bool { return ordered[i].Order < ordered[j].Order })
+
+		isPerPoint := len(ordered) > 0 && ordered[0].WeightUnit == "per_point"
+		if isPerPoint {
+			m := make(map[string]float64, len(ordered))
+			for _, e := range ordered {
+				if e.Weight != nil && *e.Weight > 0 {
+					m[e.Stat] = *e.Weight
+				}
+			}
+			out[tier] = m
+			continue
+		}
+
+		hasCustom := false
+		for _, e := range ordered {
+			if e.Weight != nil && *e.Weight > 0 {
+				hasCustom = true
+				break
+			}
+		}
+
 		raw := make([]float64, len(ordered))
 		total := 0.0
-		for i := range ordered {
-			w := math.Max(0.6*math.Pow(0.4, float64(i)), WeightFloor)
+		for i, e := range ordered {
+			var w float64
+			if hasCustom {
+				if e.Weight != nil && *e.Weight > 0 {
+					w = *e.Weight
+				} else {
+					w = WeightFloor
+				}
+			} else {
+				w = math.Max(0.6*math.Pow(0.4, float64(i)), WeightFloor)
+			}
 			raw[i] = w
 			total += w
 		}

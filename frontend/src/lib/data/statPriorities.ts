@@ -14,22 +14,28 @@ export interface StatChip {
     stat: string;
     cap?: number;
     min_floor?: number;
+    sub_selections?: string[];
+    weight?: number;
+    weight_unit?: 'auto' | 'per_point';
+    tolerance?: number;
+    parity?: 'even';
+    base_score?: number;
 }
 
 export type Lanes = Record<Tier, StatChip[]>;
 
 export const TIER_META: Record<Tier, { header: string; sub: string }> = {
     1: {
-        header: 'Must Maximize',
-        sub: 'Solved first. Nothing below can reduce these. Filigrees only count here.',
+        header: 'Top Priority',
+        sub: 'Solved first. Nothing below can reduce these. Sentient Filigrees focus here.',
     },
-    2: { header: 'Maximize Next', sub: 'Maximized without giving up any Tier 1.' },
-    3: { header: 'Maximize If Free', sub: 'Taken only when Tiers 1–2 are untouched.' },
+    2: { header: 'High Priority', sub: 'Maximized without hurting any Top Priority stat.' },
+    3: { header: 'Good To Fit In', sub: 'Added whenever Tiers 1–2 are not reduced.' },
     4: {
-        header: 'Get At Least Some',
-        sub: 'Breadth first — one meaningful source per stat, then magnitude.',
+        header: 'Cover Each Stat',
+        sub: 'Try to fit at least one solid source of each stat here before stacking higher.',
     },
-    5: { header: 'Nice To Have', sub: 'Only when convenient.' },
+    5: { header: 'Nice Bonus', sub: 'Only if leftover slots or sockets have room.' },
 };
 
 // docs/PHASE10_PLAN.md §15.3 / EC-29: the composite and its two components
@@ -105,6 +111,12 @@ export function serializePriorities(lanes: Lanes): main.StatPriorityEntry[] {
                 tier,
                 ...(chip.cap ? { cap: chip.cap } : {}),
                 ...(chip.min_floor && chip.min_floor > 0 ? { min_floor: chip.min_floor } : {}),
+                ...(chip.sub_selections && chip.sub_selections.length > 0 ? { sub_selections: chip.sub_selections } : {}),
+                ...(chip.weight !== undefined && chip.weight > 0 ? { weight: chip.weight } : {}),
+                ...(chip.weight_unit === 'per_point' ? { weight_unit: chip.weight_unit } : {}),
+                ...(chip.tolerance !== undefined && chip.tolerance > 0 ? { tolerance: chip.tolerance } : {}),
+                ...(chip.parity === 'even' ? { parity: chip.parity } : {}),
+                ...(chip.base_score !== undefined && chip.base_score >= 0 ? { base_score: chip.base_score } : {}),
             } as main.StatPriorityEntry);
         }
     }
@@ -125,6 +137,12 @@ export function hydrateLanes(entries: main.StatPriorityEntry[] | undefined | nul
             stat: e.stat,
             ...(e.cap ? { cap: e.cap } : {}),
             ...(e.min_floor && e.min_floor > 0 ? { min_floor: e.min_floor } : {}),
+            ...(e.sub_selections && e.sub_selections.length > 0 ? { sub_selections: [...e.sub_selections] } : {}),
+            ...(e.weight !== undefined && e.weight > 0 ? { weight: e.weight } : {}),
+            ...(e.weight_unit === 'per_point' ? { weight_unit: 'per_point' } : {}),
+            ...(e.tolerance !== undefined && e.tolerance > 0 ? { tolerance: e.tolerance } : {}),
+            ...(e.parity === 'even' ? { parity: 'even' } : {}),
+            ...(e.base_score !== undefined && e.base_score >= 0 ? { base_score: e.base_score } : {}),
         });
     }
     return lanes;

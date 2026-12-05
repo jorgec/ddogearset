@@ -619,9 +619,9 @@ func (a *App) InspectDDOBuildContent(filename, content string) DDOBuildInspectio
 			rawLevel := bld.Level
 			clampedLevel := rawLevel
 			if clampedLevel <= 0 {
-				clampedLevel = 34
-			} else if clampedLevel > 34 {
-				clampedLevel = 34
+				clampedLevel = 36
+			} else if clampedLevel > 36 {
+				clampedLevel = 36
 				clampedAny = true
 			}
 			activeGearName := strings.TrimSpace(bld.ActiveGear)
@@ -763,7 +763,7 @@ func (a *App) InspectDDOBuildContent(filename, content string) DDOBuildInspectio
 	})
 
 	if clampedAny {
-		globalWarnings = append(globalWarnings, "Build level exceeds goGearset cap (ML 34); imported target level will be clamped to 34.")
+		globalWarnings = append(globalWarnings, "Build level exceeds goGearset cap (ML 36); imported target level will be clamped to 36.")
 	}
 	if len(seenUnmatched) > 0 && snap != nil {
 		globalWarnings = append(globalWarnings, fmt.Sprintf("%d item name(s) in this file did not match the loaded catalog.", len(seenUnmatched)))
@@ -868,9 +868,103 @@ func resolveExportGear(payload OptimizationPayload, result ResultPayload) (
 	return equipped, augmentsBySlot, filigrees
 }
 
+func orderAugmentsForItem(snap *CatalogSnapshot, itemName string, augs []AugmentAssignment) []AugmentAssignment {
+	if snap == nil || len(augs) <= 1 {
+		return augs
+	}
+	idx, ok := snap.ItemsByName[itemName]
+	if !ok {
+		idx, ok = snap.ItemsByNameLower[strings.ToLower(itemName)]
+	}
+	if !ok || idx < 0 || idx >= len(snap.Items) {
+		return augs
+	}
+	slotOrder := snap.Items[idx].ItemAugments
+	if len(slotOrder) == 0 {
+		return augs
+	}
+	used := make([]bool, len(augs))
+	ordered := make([]AugmentAssignment, 0, len(augs))
+	for _, slotAug := range slotOrder {
+		slotType := strings.TrimSpace(slotAug.Type)
+		for i, aug := range augs {
+			if used[i] {
+				continue
+			}
+			if strings.EqualFold(aug.Color, slotType) {
+				used[i] = true
+				ordered = append(ordered, aug)
+				break
+			}
+		}
+	}
+	for i, aug := range augs {
+		if !used[i] {
+			ordered = append(ordered, aug)
+		}
+	}
+	return ordered
+}
+
+var augLevelsRe = regexp.MustCompile(`(?s)<Levels[^>]*>\s*([^<]*)\s*</Levels>`)
+
+func resolveAugmentLevelAndIndex(snap *CatalogSnapshot, augName string, maxLevel int) (level int, index int) {
+	if snap == nil {
+		return 0, 0
+	}
+	idx, ok := snap.AugmentsByName[augName]
+	if !ok || idx < 0 || idx >= len(snap.Augments) {
+		return 0, 0
+	}
+	aug := snap.Augments[idx]
+	if !strings.Contains(aug.RawXML, "<ChooseLevel") {
+		return aug.MinLevel, 0
+	}
+	m := augLevelsRe.FindStringSubmatch(aug.RawXML)
+	if len(m) < 2 {
+		return aug.MinLevel, 0
+	}
+	fields := strings.Fields(m[1])
+	bestIdx := 0
+	bestLvl := 0
+	for i, f := range fields {
+		lv, err := strconv.Atoi(f)
+		if err != nil {
+			continue
+		}
+		if maxLevel <= 0 || lv <= maxLevel {
+			if lv >= bestLvl {
+				bestLvl = lv
+				bestIdx = i
+			}
+		}
+	}
+	return bestLvl, bestIdx
+}
+
+func clipboardAugmentText(snap *CatalogSnapshot, augName string, maxLevel int) string {
+	if snap != nil {
+		if idx, ok := snap.AugmentsByName[augName]; ok && idx >= 0 && idx < len(snap.Augments) {
+			aug := snap.Augments[idx]
+			for _, line := range strings.Split(aug.Description, "\n") {
+				trimmed := strings.TrimSpace(line)
+				if trimmed != "" {
+					ml, _ := resolveAugmentLevelAndIndex(snap, augName, maxLevel)
+					if ml <= 0 {
+						ml = 1
+					}
+					return fmt.Sprintf("%s (ML %d)", trimmed, ml)
+				}
+			}
+		}
+	}
+	return fmt.Sprintf("%s (ML 30)", augName)
+}
+
 // ExportDDOBuildClipboard formats the current/solved gearset using exact prefixes parsed by
-// Maetrim's EquippedGear::ProcessClipboardLine.
+// Maetrim's EquippedGear::ProcessClipboardLine and ApplyClipboardItemAugment.
 func (a *App) ExportDDOBuildClipboard(payload OptimizationPayload, result ResultPayload) string {
+	snap := a.catalog.Load()
 	equipped, augmentsBySlot, _ := resolveExportGear(payload, result)
 	var lines []string
 	for _, spec := range ddoBuildSlotSpecs {
@@ -879,12 +973,15 @@ func (a *App) ExportDDOBuildClipboard(payload OptimizationPayload, result Result
 			continue
 		}
 		lines = append(lines, fmt.Sprintf("%s: %s", spec.ClipboardTag, itemName))
-		for _, aug := range augmentsBySlot[spec.GoGearsetSlot] {
-			color := aug.Color
+		orderedAugs := orderAugmentsForItem(snap, itemName, augmentsBySlot[spec.GoGearsetSlot])
+		for _, aug := range orderedAugs {
+			color := strings.TrimSpace(aug.Color)
 			if color == "" {
 				color = "Colorless"
 			}
-			lines = append(lines, fmt.Sprintf(" - %s: %s", color, aug.Name))
+			// EquippedGear::ProcessClipboardLine splits at the first ':', so strip ':' from slot labels.
+			color = strings.ReplaceAll(color, ":", " -")
+			lines = append(lines, fmt.Sprintf(" - %s: %s", color, clipboardAugmentText(snap, aug.Name, payload.MaxLevel)))
 		}
 	}
 	return strings.Join(lines, "\n")
@@ -894,7 +991,7 @@ var itemAugmentBlockRe = regexp.MustCompile(`(?s)<ItemAugment>.*?</ItemAugment>`
 var itemAugmentTypeRe = regexp.MustCompile(`<Type>\s*([^<]*)\s*</Type>`)
 var noAutoUpdateRe = regexp.MustCompile(`\s*<NoAutoUpdate\s*/>`)
 
-func patchSlotItemXML(slotTag string, catItem models.XMLItem, itemName string, augs []AugmentAssignment) string {
+func patchSlotItemXML(slotTag string, catItem models.XMLItem, itemName string, augs []AugmentAssignment, snap *CatalogSnapshot, maxLevel int) string {
 	esc := html.EscapeString
 	if strings.TrimSpace(catItem.RawXML) == "" {
 		var buf strings.Builder
@@ -905,10 +1002,11 @@ func patchSlotItemXML(slotTag string, catItem models.XMLItem, itemName string, a
 			if c == "" {
 				c = "Colorless"
 			}
+			_, lvlIdx := resolveAugmentLevelAndIndex(snap, aug.Name, maxLevel)
 			fmt.Fprintf(&buf, "            <ItemAugment>\n")
 			fmt.Fprintf(&buf, "              <Type>%s</Type>\n", esc(c))
 			fmt.Fprintf(&buf, "              <SelectedAugment>%s</SelectedAugment>\n", esc(aug.Name))
-			fmt.Fprintf(&buf, "              <SelectedLevelIndex>0</SelectedLevelIndex>\n")
+			fmt.Fprintf(&buf, "              <SelectedLevelIndex>%d</SelectedLevelIndex>\n", lvlIdx)
 			fmt.Fprintf(&buf, "            </ItemAugment>\n")
 		}
 		fmt.Fprintf(&buf, "          </%s>", slotTag)
@@ -928,7 +1026,8 @@ func patchSlotItemXML(slotTag string, catItem models.XMLItem, itemName string, a
 			}
 			if strings.EqualFold(aug.Color, slotType) || aug.Color == "" {
 				used[idx] = true
-				insertion := fmt.Sprintf("\n              <SelectedAugment>%s</SelectedAugment>\n              <SelectedLevelIndex>0</SelectedLevelIndex>", esc(aug.Name))
+				_, lvlIdx := resolveAugmentLevelAndIndex(snap, aug.Name, maxLevel)
+				insertion := fmt.Sprintf("\n              <SelectedAugment>%s</SelectedAugment>\n              <SelectedLevelIndex>%d</SelectedLevelIndex>", esc(aug.Name), lvlIdx)
 				if strings.Contains(block, "</ItemAugment>") {
 					return strings.Replace(block, "</ItemAugment>", insertion+"\n            </ItemAugment>", 1)
 				}
@@ -954,7 +1053,8 @@ func patchSlotItemXML(slotTag string, catItem models.XMLItem, itemName string, a
 		if c == "" {
 			c = "Colorless"
 		}
-		fmt.Fprintf(&extraBuf, "\n            <ItemAugment>\n              <Type>%s</Type>\n              <SelectedAugment>%s</SelectedAugment>\n              <SelectedLevelIndex>0</SelectedLevelIndex>\n            </ItemAugment>", esc(c), esc(aug.Name))
+		_, lvlIdx := resolveAugmentLevelAndIndex(snap, aug.Name, maxLevel)
+		fmt.Fprintf(&extraBuf, "\n            <ItemAugment>\n              <Type>%s</Type>\n              <SelectedAugment>%s</SelectedAugment>\n              <SelectedLevelIndex>%d</SelectedLevelIndex>\n            </ItemAugment>", esc(c), esc(aug.Name), lvlIdx)
 	}
 
 	return fmt.Sprintf("          <%s>\n            %s%s\n          </%s>", slotTag, strings.TrimSpace(trimmedInner), extraBuf.String(), slotTag)
@@ -1000,7 +1100,7 @@ func buildEquippedGearXML(snap *CatalogSnapshot, payload OptimizationPayload, re
 		if !found && snap != nil {
 			warnings = append(warnings, fmt.Sprintf("%s (%s) not found in loaded catalog; wrote minimal XML node.", spec.GoGearsetSlot, itemName))
 		}
-		buf.WriteString(patchSlotItemXML(spec.DDOBuildTag, catItem, itemName, augmentsBySlot[spec.GoGearsetSlot]))
+		buf.WriteString(patchSlotItemXML(spec.DDOBuildTag, catItem, itemName, augmentsBySlot[spec.GoGearsetSlot], snap, payload.MaxLevel))
 		buf.WriteByte('\n')
 	}
 

@@ -12,7 +12,7 @@ import { isWeapon2Locked } from './harness';
 export function defaultConfig(): main.OptimizationPayload {
     return ({
     gearset_name: "",
-    max_level: 34,
+    max_level: 36,
     build_type: "Melee",
     weapon_style: "Two Weapon Fighting",
     swashbuckling: false,
@@ -20,6 +20,7 @@ export function defaultConfig(): main.OptimizationPayload {
     // docs/HARD_REQUIRED_SLOTS_SPEC.md — Melee-only; empty/absent for every
     // other build_type (Ranged/Tank don't have a heuristic defined yet).
     weapon_damage_type: "",
+    weapon_type: "",
     // docs/CASTER_WEAPON_SELECTION_SPEC.md — default true (the new intended
     // default); Caster-only, ignored otherwise. Deliberately not left
     // undefined: the Go field has no `omitempty`, so an explicit boolean must
@@ -36,7 +37,9 @@ export function defaultConfig(): main.OptimizationPayload {
     require_centered: false,
     reserved_minor_artifact_slot: "Ring",
     minor_artifact_filigree_slots: 5,
+    weapon_filigree_slots: 10,
     exclude_gem_of_many_facets: false,
+    exclude_rare_items: false,
     runearm_use: false,
     excluded_packs: [],
     excluded_items: [] as string[],
@@ -47,12 +50,19 @@ export function defaultConfig(): main.OptimizationPayload {
     unowned_item_penalty: 0,
     raid_item_penalty: 0,
     raid_item_limit: 2,
+    rare_item_limit: undefined as number | undefined,
+    raid_augment_policy: "auto",
+    rare_augment_policy: "auto",
     maximize_colorless_first: false,
     gear_preference: "balanced",
     enable_set_augments: true,
     enable_inline_augments: true,
     prevent_augment_ml_bump: false,
     baseline_bonuses: [] as main.BaselineBonus[],
+    bonus_equivalence_rules: [] as main.BonusEquivalenceRule[],
+    tier_slacks: {} as Record<number, number>,
+    reserved_augment_slots: {} as Record<string, number>,
+    enable_cross_slot_aug_repack: true,
     max_search_time: 60,
     top_k: 1,
     diversity_min_diff: 2,
@@ -118,6 +128,8 @@ export interface SlotDetail {
         file?: string;
         ml: number;
         is_raid: boolean;
+        is_rare?: boolean;
+        rare_source?: string;
         pack: string | null;
         minor: boolean;
         buffs?: SlotBuff[];

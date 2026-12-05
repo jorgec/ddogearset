@@ -46,6 +46,18 @@ func evalBuffs(
 	wantedWeaponStats map[string]string,
 	withRaw bool,
 ) []Buff {
+	return evalBuffsEx(rawType, rawTarget, bonusType, value, priorities, wantedWeaponStats, withRaw, true, nil)
+}
+
+func evalBuffsEx(
+	rawType, rawTarget, bonusType string,
+	value float64,
+	priorities []string,
+	wantedWeaponStats map[string]string,
+	withRaw bool,
+	isWeaponSource bool,
+	subSelections map[string][]string,
+) []Buff {
 	bt := CanonicalBonusType(bonusType)
 	if WeaponBaseStats[rawType] {
 		if len(wantedWeaponStats) == 0 {
@@ -66,18 +78,22 @@ func evalBuffs(
 	}
 
 	if bt == ProcBonusType && IsProcPresenceFlagType(rawType) {
-		procStat := ProcPriorityMatch(rawType, priorities)
-		if procStat == "" {
+		procStats := ProcPriorityMatches(rawType, priorities, isWeaponSource, subSelections)
+		if len(procStats) == 0 {
 			return nil
 		}
-		return []Buff{{
-			Stat:      procStat,
-			BonusType: ProcBonusType,
-			Value:     1.0,
-			RawType:   rawType,
-			RawTarget: "",
-			HasRaw:    withRaw,
-		}}
+		out := make([]Buff, 0, len(procStats))
+		for _, ps := range procStats {
+			out = append(out, Buff{
+				Stat:      ps,
+				BonusType: ProcBonusType,
+				Value:     1.0,
+				RawType:   rawType,
+				RawTarget: "",
+				HasRaw:    withRaw,
+			})
+		}
+		return out
 	}
 
 	stats := NormalizeAllStatNames(rawType, rawTarget, "", priorities, bt)
@@ -169,29 +185,38 @@ func ResolveEquippedItems(db *sql.DB, names []string, priorities []string) (map[
 	}
 
 	type rawItem struct {
-		uuid   string
-		name   string
-		file   string
-		ml     int
-		minor  bool
-		isRaid bool
-		pack   *string
-		slots  []string
-		sets   []string
-		buffs  []Buff
+		uuid       string
+		name       string
+		file       string
+		ml         int
+		minor      bool
+		isRaid     bool
+		isRare     bool
+		rareSource string
+		pack       *string
+		slots      []string
+		sets       []string
+		buffs      []Buff
 	}
 	byUUID := make(map[string]*rawItem)
 	foundNames := make(map[string]bool)
 
+	hasRare := tableHasColumn(db, "item", "is_rare") && tableHasColumn(db, "item", "rare_source")
 	scanItemRows := func(rows *sql.Rows) error {
 		defer rows.Close()
 		for rows.Next() {
-			var uuid, name, srcFile string
+			var uuid, name, srcFile, rareSource string
 			var ml int
-			var isMinor, isRaid int
+			var isMinor, isRaid, isRare int
 			var pack sql.NullString
-			if err := rows.Scan(&uuid, &name, &srcFile, &ml, &isMinor, &isRaid, &pack); err != nil {
-				return err
+			if hasRare {
+				if err := rows.Scan(&uuid, &name, &srcFile, &ml, &isMinor, &isRaid, &isRare, &rareSource, &pack); err != nil {
+					return err
+				}
+			} else {
+				if err := rows.Scan(&uuid, &name, &srcFile, &ml, &isMinor, &isRaid, &pack); err != nil {
+					return err
+				}
 			}
 			var packPtr *string
 			if pack.Valid && pack.String != "" {
@@ -200,18 +225,25 @@ func ResolveEquippedItems(db *sql.DB, names []string, priorities []string) (map[
 			}
 			if _, exists := byUUID[uuid]; !exists {
 				byUUID[uuid] = &rawItem{
-					uuid:   uuid,
-					name:   name,
-					file:   srcFile,
-					ml:     ml,
-					minor:  isMinor != 0,
-					isRaid: isRaid != 0,
-					pack:   packPtr,
+					uuid:       uuid,
+					name:       name,
+					file:       srcFile,
+					ml:         ml,
+					minor:      isMinor != 0,
+					isRaid:     isRaid != 0,
+					isRare:     isRare != 0,
+					rareSource: rareSource,
+					pack:       packPtr,
 				}
 			}
 			foundNames[name] = true
 		}
 		return rows.Err()
+	}
+
+	itemSelectCols := "uuid, name, source_file, min_level, is_minor_artifact, is_raid, adventure_pack"
+	if hasRare {
+		itemSelectCols = "uuid, name, source_file, min_level, is_minor_artifact, is_raid, is_rare, COALESCE(rare_source, ''), adventure_pack"
 	}
 
 	for i := 0; i < len(wanted); i += sqlChunkSize {
@@ -225,8 +257,7 @@ func ResolveEquippedItems(db *sql.DB, names []string, priorities []string) (map[
 			args[idx] = w
 		}
 		rows, err := db.Query(
-			`SELECT uuid, name, source_file, min_level, is_minor_artifact, is_raid, adventure_pack
-			 FROM item WHERE name IN (`+placeholders(len(chunk))+`)`,
+			`SELECT `+itemSelectCols+` FROM item WHERE name IN (`+placeholders(len(chunk))+`)`,
 			args...,
 		)
 		if err != nil {
@@ -243,8 +274,7 @@ func ResolveEquippedItems(db *sql.DB, names []string, priorities []string) (map[
 			continue
 		}
 		rows, err := db.Query(
-			`SELECT uuid, name, source_file, min_level, is_minor_artifact, is_raid, adventure_pack
-			 FROM item WHERE lower(name) = ?`,
+			`SELECT `+itemSelectCols+` FROM item WHERE lower(name) = ?`,
 			strings.ToLower(strings.TrimSpace(req)),
 		)
 		if err != nil {
@@ -338,9 +368,11 @@ func ResolveEquippedItems(db *sql.DB, names []string, priorities []string) (map[
 			Slots:  it.slots,
 			Buffs:  it.buffs,
 			Sets:   it.sets,
-			Minor:  it.minor,
-			IsRaid: it.isRaid,
-			Pack:   it.pack,
+			Minor:      it.minor,
+			IsRaid:     it.isRaid,
+			IsRare:     it.isRare,
+			RareSource: it.rareSource,
+			Pack:       it.pack,
 		}
 		byName[it.name] = rec
 		if reqAlias, ok := lowerToReq[strings.ToLower(strings.TrimSpace(it.name))]; ok {
@@ -515,14 +547,16 @@ func ResolveEquippedAugments(db *sql.DB, names []string, priorities []string) (m
 			}
 		}
 		if !hasProc && ProcZeroEffectAugmentNames[nameLower] {
-			if ps := ProcPriorityMatch(a.name, priorities); ps != "" {
+			isWpn := AugmentIsWeaponCompatible(a.types, a.name)
+			for _, ps := range ProcPriorityMatches(a.name, priorities, isWpn, nil) {
 				a.buffs = append(a.buffs, Buff{Stat: ps, BonusType: ProcBonusType, Value: 1.0})
 				hasProc = true
 			}
 		}
 		if !hasProc {
 			if alias, ok := ProcAugmentAliases[nameLower]; ok {
-				if ps := ProcPriorityMatch(alias, priorities); ps != "" {
+				isWpn := AugmentIsWeaponCompatible(a.types, a.name)
+				for _, ps := range ProcPriorityMatches(alias, priorities, isWpn, nil) {
 					a.buffs = append(a.buffs, Buff{Stat: ps, BonusType: ProcBonusType, Value: 1.0})
 				}
 			}
@@ -656,14 +690,14 @@ func ResolveInlineAugmentsForEquipped(
 				}
 			}
 			if !hasProc && ProcZeroEffectAugmentNames[nameL] {
-				if ps := ProcPriorityMatch(nm, priorities); ps != "" {
+				for _, ps := range ProcPriorityMatches(nm, priorities, true, nil) {
 					buffs = append(buffs, Buff{Stat: ps, BonusType: ProcBonusType, Value: 1.0})
 					hasProc = true
 				}
 			}
 			if !hasProc {
 				if alias, ok := ProcAugmentAliases[nameL]; ok {
-					if ps := ProcPriorityMatch(alias, priorities); ps != "" {
+					for _, ps := range ProcPriorityMatches(alias, priorities, true, nil) {
 						buffs = append(buffs, Buff{Stat: ps, BonusType: ProcBonusType, Value: 1.0})
 					}
 				}

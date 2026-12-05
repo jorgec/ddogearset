@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"strings"
 	"time"
 
 	"goGearset/internal/highs"
@@ -109,6 +110,9 @@ func stageBudgets(tiers []int, maxSearchTime float64) ([]float64, float64, float
 }
 
 func goalUpperBound(m *Model, tier int) float64 {
+	if m.PerPointTiers[tier] {
+		return math.Max(1.0, m.PerPointTierUB[tier])
+	}
 	tw := m.Weights[tier]
 	magUB := 0.0
 	for s, w := range tw {
@@ -161,7 +165,7 @@ func tiePenalty(m *Model) LinExpr {
 	return base
 }
 
-func firstLockViolation(m *Model, sol []float64, locked map[int]float64, lockedFloors map[string]float64) string {
+func firstLockViolation(m *Model, sol []float64, locked map[int]float64, lockedStats map[string]float64, lockedFloors map[string]float64) string {
 	tiers := make([]int, 0, len(locked))
 	for t := range locked {
 		tiers = append(tiers, t)
@@ -171,6 +175,13 @@ func firstLockViolation(m *Model, sol []float64, locked map[int]float64, lockedF
 		v := m.Goals[t].Eval(sol)
 		if v < locked[t]-lockCheckTolerance(locked[t]) {
 			return fmt.Sprintf("%d", t)
+		}
+	}
+	for stat, lb := range lockedStats {
+		if ex, ok := m.StatExprs[stat]; ok {
+			if ex.Eval(sol) < lb-lockCheckTolerance(lb) {
+				return "tol:" + stat
+			}
 		}
 	}
 	for stat, lf := range lockedFloors {
@@ -223,7 +234,15 @@ func SolveTiered(m *Model, maxSearchTime float64) (*SolveOutcome, error) {
 	carry := 0.0
 	var pending []int
 	locked := make(map[int]float64)
+	lockedStats := make(map[string]float64)
 	lockedFloors := make(map[string]float64)
+	hasActiveSlacks := len(m.ToleranceByStat) > 0
+	for _, sl := range m.TierSlacks {
+		if sl > 0 {
+			hasActiveSlacks = true
+			break
+		}
+	}
 	var bestSol []float64
 	numCol := m.Builder.NumCols()
 
@@ -324,8 +343,17 @@ func SolveTiered(m *Model, maxSearchTime float64) (*SolveOutcome, error) {
 				maxPending = pt
 			}
 		}
+		if hasActiveSlacks {
+			for lt := range locked {
+				tierObj.AddExpr(m.Goals[lt], 1e-3/math.Max(1.0, goalUpperBound(m, lt)))
+			}
+		}
 		if maxPending >= 2 && len(m.SoftPenaltyTier.Terms) > 0 {
-			tierObj.AddExpr(m.SoftPenaltyTier, -1.0)
+			scale := 1.0
+			if m.PerPointTiers[maxPending] {
+				scale = math.Max(1.0, goalUpperBound(m, maxPending))
+			}
+			tierObj.AddExpr(m.SoftPenaltyTier, -scale)
 		}
 
 		t0 := time.Now()
@@ -377,7 +405,7 @@ func SolveTiered(m *Model, maxSearchTime float64) (*SolveOutcome, error) {
 			continue
 		}
 
-		if viol := firstLockViolation(m, sol, locked, lockedFloors); viol != "" {
+		if viol := firstLockViolation(m, sol, locked, lockedStats, lockedFloors); viol != "" {
 			report.Notes = append(report.Notes, fmt.Sprintf("Tier %d stage returned a solution violating the tier %s lock; restored the last-good solution.", tier, viol))
 			report.Degraded = true
 			st.Status = "lock_violation"
@@ -396,8 +424,34 @@ func SolveTiered(m *Model, maxSearchTime float64) (*SolveOutcome, error) {
 
 		for _, t := range pending {
 			v := m.Goals[t].Eval(sol)
-			locked[t] = v
-			if err := m.Builder.AddConstraintLive(h, v-lockTolerance(v), highs.Inf, m.Goals[t]); err != nil {
+			lb := v
+			if slack := m.TierSlacks[t]; slack > 0 {
+				lb = math.Max(0, v*(1.0-clamp(slack, 0, 0.5)))
+			} else if len(m.ToleranceByStat) > 0 {
+				tolDrop := 0.0
+				for s, w := range m.Weights[t] {
+					if tol := m.ToleranceByStat[s]; tol > 0 {
+						if m.PerPointTiers[t] {
+							tolDrop += w * tol
+						} else if hr := m.Headroom[s]; hr > 1e-9 {
+							tolDrop += w * math.Min(1.0, tol/hr)
+						}
+						if ex, ok := m.StatExprs[s]; ok {
+							achS := ex.Eval(sol)
+							statLB := math.Max(0, achS-tol)
+							lockedStats[s] = statLB
+							if err := m.Builder.AddConstraintLive(h, statLB-lockTolerance(statLB), highs.Inf, ex); err != nil {
+								return nil, err
+							}
+						}
+					}
+				}
+				if tolDrop > 0 {
+					lb = math.Max(0, v-tolDrop)
+				}
+			}
+			locked[t] = lb
+			if err := m.Builder.AddConstraintLive(h, lb-lockTolerance(lb), highs.Inf, m.Goals[t]); err != nil {
 				return nil, err
 			}
 		}
@@ -440,6 +494,13 @@ func SolveTiered(m *Model, maxSearchTime float64) (*SolveOutcome, error) {
 		consObj.AddExpr(m.PreferenceBonus, 1.0)
 	}
 	consObj.AddExpr(m.SoftPenaltyCons, -1.0)
+	consObj.AddExpr(m.EquivTieBonus, 1.0)
+	consObj.AddExpr(m.ParityTieBonus, 1.0)
+	if hasActiveSlacks {
+		for lt := range locked {
+			consObj.AddExpr(m.Goals[lt], 1e-3/math.Max(1.0, goalUpperBound(m, lt)))
+		}
+	}
 
 	t0 := time.Now()
 	statusCons, solCons, hasIncCons, err := solveWithBudget(consObj, consBudget)
@@ -455,7 +516,7 @@ func SolveTiered(m *Model, maxSearchTime float64) (*SolveOutcome, error) {
 		consReport.Status = "optimal"
 	}
 	okCons := hasIncCons && statusCons != highs.ModelStatusInfeasible
-	if okCons && firstLockViolation(m, solCons, locked, lockedFloors) != "" {
+	if okCons && firstLockViolation(m, solCons, locked, lockedStats, lockedFloors) != "" {
 		okCons = false
 	}
 	if okCons && preConsItems > 0 && equippedCount(m, solCons) == 0 {
@@ -976,6 +1037,76 @@ func BuildEvalResult(m *Model, sol []float64, report SolveReport) rules.EvalResu
 	ev.TierScores = make(map[string]float64, len(m.Goals))
 	for t, gEx := range m.Goals {
 		ev.TierScores[fmt.Sprintf("%d", t)] = round6(gEx.Eval(sol))
+	}
+	// Compute leftover free augment sockets per color across equipped items
+	freeAugs := make(map[string]int)
+	for _, eq := range equipped {
+		it := m.Items[eq.ItemIdx]
+		counts := make(map[string]int)
+		for _, c := range it.Augments {
+			counts[c]++
+		}
+		for _, g := range grantedByItem[eq.ItemIdx] {
+			counts[g]++
+		}
+		for _, aa := range assignedAugs[eq.Slot] {
+			if counts[aa.Color] > 0 {
+				counts[aa.Color]--
+			}
+		}
+		for c, rem := range counts {
+			if rem > 0 {
+				freeAugs[c] += rem
+			}
+		}
+	}
+	if len(freeAugs) > 0 {
+		ev.FreeAugmentSlots = freeAugs
+	}
+	if len(ev.ActiveSets) > 0 {
+		eqSet := make(map[string]bool, len(ev.GearSet))
+		for _, nm := range ev.GearSet {
+			eqSet[nm] = true
+		}
+		activeSetNames := make(map[string]bool, len(ev.ActiveSets))
+		for _, as := range ev.ActiveSets {
+			name := as
+			if idx := strings.LastIndex(as, " ("); idx > 0 && strings.HasSuffix(as, "-piece)") {
+				name = as[:idx]
+			}
+			activeSetNames[name] = true
+		}
+		equiv := make(map[string][]string)
+		seenMember := make(map[string]map[string]bool)
+		for _, it := range m.Items {
+			if eqSet[it.Name] {
+				continue
+			}
+			for _, sn := range it.Sets {
+				if !activeSetNames[sn] {
+					continue
+				}
+				if seenMember[sn] == nil {
+					seenMember[sn] = make(map[string]bool)
+				}
+				if seenMember[sn][it.Name] {
+					continue
+				}
+				seenMember[sn][it.Name] = true
+				slotLbl := strings.Join(it.Slots, "/")
+				if slotLbl != "" {
+					equiv[sn] = append(equiv[sn], fmt.Sprintf("%s (%s)", it.Name, slotLbl))
+				} else {
+					equiv[sn] = append(equiv[sn], it.Name)
+				}
+			}
+		}
+		for sn := range equiv {
+			sort.Strings(equiv[sn])
+		}
+		if len(equiv) > 0 {
+			ev.EquivalentSetMembers = equiv
+		}
 	}
 	stagesIface := make([]interface{}, len(report.Stages))
 	for i, st := range report.Stages {

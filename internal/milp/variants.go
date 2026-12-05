@@ -52,6 +52,8 @@ type LadderFarmingItemOut struct {
 	ML         int     `json:"ml"`
 	Pack       *string `json:"pack,omitempty"`
 	IsRaid     bool    `json:"isRaid"`
+	IsRare     bool    `json:"isRare,omitempty"`
+	RareSource string  `json:"rareSource,omitempty"`
 	FirstLevel int     `json:"firstLevel"`
 	LastLevel  int     `json:"lastLevel"`
 	Levels     []int   `json:"levels"`
@@ -101,7 +103,7 @@ func loadSolveCorpus(db *sql.DB, req SolveRequest, extraPre []string) (
 
 	maxML := req.MaxLevel
 	if maxML <= 0 {
-		maxML = 34
+		maxML = 36
 	}
 	w1List, w2List, _, _, _ := ResolveWeaponLists(req)
 
@@ -134,10 +136,12 @@ func loadSolveCorpus(db *sql.DB, req SolveRequest, extraPre []string) (
 		}
 	}
 
+	subSel := rules.BuildPrioritySubSelections(entries)
 	items, err := rules.ParseItemsForSolve(db, rules.SolveItemsRequest{
-		MaxML:             maxML,
-		MinML:             req.MinLevel,
-		Priorities:        priorityNames,
+		MaxML:                 maxML,
+		MinML:                 req.MinLevel,
+		Priorities:            priorityNames,
+		PrioritySubSelections: subSel,
 		AllowedArmor:      req.ArmorRestriction,
 		AllowedArmorTypes: req.AllowedArmorTypes,
 		AllowedW1:         w1List,
@@ -145,13 +149,15 @@ func loadSolveCorpus(db *sql.DB, req SolveRequest, extraPre []string) (
 		AllowGoMF:         !req.ExcludeGemOfManyFacets,
 		ArtSlotInput:      artSlotInput,
 		ExcludedPacks:     req.ExcludedPacks,
-		PreEquippedNames:  preEqNames,
-		OwnedNames:        ownedItemsFilter,
-		ExcludedItems:     req.ExcludedItems,
-		MaxASF:            req.MaxASF,
-		MinMaxDex:         req.MinMaxDex,
-		RequireCentered:   req.RequireCentered,
-		IncludeInline:     req.EnableInlineAugments,
+		PreEquippedNames:     preEqNames,
+		OwnedNames:           ownedItemsFilter,
+		BypassRareOwnedNames: req.OwnedNames,
+		ExcludedItems:        req.ExcludedItems,
+		ExcludeRareItems:     req.ExcludeRareItems,
+		MaxASF:               req.MaxASF,
+		MinMaxDex:            req.MinMaxDex,
+		RequireCentered:      req.RequireCentered,
+		IncludeInline:        req.EnableInlineAugments,
 	})
 	if err != nil {
 		return nil, nil, nil, nil, nil, nil, err
@@ -160,13 +166,17 @@ func loadSolveCorpus(db *sql.DB, req SolveRequest, extraPre []string) (
 	preFilledAugNames := flattenAllPreFilledAugNames(req.PreFilledAugments)
 	maxLvlPtr := &maxML
 	augments, err := rules.ParseAugmentsForSolve(db, rules.SolveAugmentsRequest{
-		MaxML:          maxML,
-		MinML:          req.MinLevel,
-		Priorities:     priorityNames,
-		PreFilledNames: preFilledAugNames,
-		OwnedNames:     ownedItemsFilter,
-		MaxLevel:       maxLvlPtr,
-		IncludeSetAugs: req.EnableSetAugments,
+		MaxML:                 maxML,
+		MinML:                 req.MinLevel,
+		Priorities:            priorityNames,
+		PrioritySubSelections: subSel,
+		PreFilledNames:        preFilledAugNames,
+		OwnedNames:            ownedItemsFilter,
+		BypassRareOwnedNames:  req.OwnedNames,
+		ExcludeRareAugments:   ResolveExcludeRareAugments(req.ExcludeRareItems, req.RareAugmentPolicy),
+		ExcludeRaidAugments:   ResolveExcludeRaidAugments(req.RaidItemLimit, req.RaidAugmentPolicy),
+		MaxLevel:              maxLvlPtr,
+		IncludeSetAugs:        req.EnableSetAugments,
 	})
 	if err != nil {
 		return nil, nil, nil, nil, nil, nil, err
@@ -184,9 +194,13 @@ func loadSolveCorpus(db *sql.DB, req SolveRequest, extraPre []string) (
 			}
 		}
 	}
-	filigrees, filSets, err := rules.ParseFiligreesForSolve(db, priorityNames, wantedFils, includeRare)
-	if err != nil {
-		return nil, nil, nil, nil, nil, nil, err
+	var filigrees []rules.FiligreeRecord
+	var filSets map[string]map[int][]rules.Buff
+	if maxML >= 20 {
+		filigrees, filSets, err = rules.ParseFiligreesForSolve(db, priorityNames, wantedFils, includeRare)
+		if err != nil {
+			return nil, nil, nil, nil, nil, nil, err
+		}
 	}
 	topSets, err := rules.ParseTopLevelSets(db, priorityNames)
 	if err != nil {
@@ -256,8 +270,11 @@ func RunSwapSet(db *sql.DB, req SwapRequest) (rules.EvalResult, SolveReport, err
 		Filigrees:              filigrees,
 		Entries:                entries,
 		ArtSlots:               req.MinorArtifactFiligreeSlots,
+		WeaponSlots:            req.WeaponFiligreeSlots,
 		RequiredSlots:          reqSlots,
 		RaidItemLimit:          req.RaidItemLimit,
+		RareItemLimit:          req.RareItemLimit,
+		RaidAugmentPolicy:      req.RaidAugmentPolicy,
 		PreEquipped:            req.PreEquipped,
 		PreFilledAugments:      req.PreFilledAugments,
 		PreFilledFiligrees:     req.PreFilledFiligrees,
@@ -275,6 +292,9 @@ func RunSwapSet(db *sql.DB, req SwapRequest) (rules.EvalResult, SolveReport, err
 		OwnedPreferenceMode:    req.OwnedPreferenceMode,
 		UnownedItemPenalty:     req.UnownedItemPenalty,
 		RaidItemPenalty:        req.RaidItemPenalty,
+		BonusEquivalenceRules:  req.BonusEquivalenceRules,
+		TierSlacks:             req.TierSlacks,
+		ReservedAugmentSlots:   req.ReservedAugmentSlots,
 		SwapConfig: &SwapConfig{
 			BaseEquipped:     req.BaseEquipped,
 			BaseFiligrees:    req.PreFilledFiligrees,
@@ -340,8 +360,9 @@ func RunTopK(db *sql.DB, req SolveRequest) ([]VariantItemOut, SolveReport, error
 	for rank := 1; rank <= k; rank++ {
 		m, err := BuildModel(CreateModelOptions{
 			Items: items, Sets: sets, Augments: augments, Filigrees: filigrees,
-			Entries: entries, ArtSlots: req.MinorArtifactFiligreeSlots,
+			Entries: entries, ArtSlots: req.MinorArtifactFiligreeSlots, WeaponSlots: req.WeaponFiligreeSlots,
 			RequiredSlots: reqSlots, RaidItemLimit: req.RaidItemLimit,
+			RareItemLimit: req.RareItemLimit, RaidAugmentPolicy: req.RaidAugmentPolicy,
 			PreEquipped: req.PreEquipped, PreFilledAugments: req.PreFilledAugments,
 			PreFilledFiligrees: req.PreFilledFiligrees,
 			Weapon1EligibleTypes: w1Elig, Weapon2EligibleTypes: w2Elig,
@@ -352,6 +373,8 @@ func RunTopK(db *sql.DB, req SolveRequest) ([]VariantItemOut, SolveReport, error
 			MaxASF: req.MaxASF, PreventAugmentMLBump: req.PreventAugmentMLBump,
 			OwnedNames: ownedNamesForModel, OwnedPreferenceMode: req.OwnedPreferenceMode,
 			UnownedItemPenalty: req.UnownedItemPenalty, RaidItemPenalty: req.RaidItemPenalty,
+			BonusEquivalenceRules: req.BonusEquivalenceRules, TierSlacks: req.TierSlacks,
+			ReservedAugmentSlots: req.ReservedAugmentSlots,
 		})
 		if err != nil {
 			break
@@ -363,8 +386,15 @@ func RunTopK(db *sql.DB, req SolveRequest) ([]VariantItemOut, SolveReport, error
 					cut.AddTerm(col, 1)
 				}
 			}
-			if len(cut.Terms) >= minDiff {
-				m.Builder.AddLE(cut, float64(len(cut.Terms)-minDiff))
+			if len(cut.Terms) > 0 {
+				effDiff := minDiff
+				if effDiff >= len(cut.Terms) {
+					effDiff = len(cut.Terms) - 1
+					if effDiff < 1 {
+						effDiff = 1
+					}
+				}
+				m.Builder.AddLE(cut, float64(len(cut.Terms)-effDiff))
 			}
 		}
 		outcome, err := SolveTiered(m, req.MaxSearchTime)
@@ -404,14 +434,14 @@ func RunLevelingLadder(db *sql.DB, req LadderRequest) (LadderResultOut, error) {
 	bpSet := make(map[int]bool)
 	var breakpoints []int
 	for _, lv := range req.LadderBreakpoints {
-		if lv >= 1 && lv <= 34 && !bpSet[lv] {
+		if lv >= 1 && lv <= 36 && !bpSet[lv] {
 			bpSet[lv] = true
 			breakpoints = append(breakpoints, lv)
 		}
 	}
 	sort.Ints(breakpoints)
 	if len(breakpoints) == 0 {
-		breakpoints = []int{10, 20, 29, 34}
+		breakpoints = []int{10, 20, 29, 36}
 	}
 
 	entries, _, err := rules.ParseStatPriorities(req.StatPriorities)
@@ -485,8 +515,11 @@ func RunLevelingLadder(db *sql.DB, req LadderRequest) (LadderResultOut, error) {
 			Filigrees:              filigrees,
 			Entries:                eList,
 			ArtSlots:               bpReq.MinorArtifactFiligreeSlots,
+			WeaponSlots:            bpReq.WeaponFiligreeSlots,
 			RequiredSlots:          reqSlots,
 			RaidItemLimit:          bpReq.RaidItemLimit,
+			RareItemLimit:          bpReq.RareItemLimit,
+			RaidAugmentPolicy:      bpReq.RaidAugmentPolicy,
 			Weapon1EligibleTypes:   w1Elig,
 			Weapon2EligibleTypes:   w2Elig,
 			RequireWeapon2:         reqW2,
@@ -501,6 +534,9 @@ func RunLevelingLadder(db *sql.DB, req LadderRequest) (LadderResultOut, error) {
 			OwnedPreferenceMode:    bpReq.OwnedPreferenceMode,
 			UnownedItemPenalty:     bpReq.UnownedItemPenalty,
 			RaidItemPenalty:        bpReq.RaidItemPenalty,
+			BonusEquivalenceRules:  bpReq.BonusEquivalenceRules,
+			TierSlacks:             bpReq.TierSlacks,
+			ReservedAugmentSlots:   bpReq.ReservedAugmentSlots,
 			CarryForwardItems:      carryItems,
 			PreferCarryForward:     req.PreferCarryForward,
 		})
@@ -543,6 +579,7 @@ func RunLevelingLadder(db *sql.DB, req LadderRequest) (LadderResultOut, error) {
 				meta := itemMetaByName[itemName]
 				fi = &LadderFarmingItemOut{
 					Name: itemName, Slot: slot, ML: meta.ML, Pack: meta.Pack, IsRaid: meta.IsRaid,
+					IsRare: meta.IsRare, RareSource: meta.RareSource,
 					FirstLevel: lv, LastLevel: lv,
 				}
 				farmMap[fk] = fi

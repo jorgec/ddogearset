@@ -26,7 +26,7 @@
 
   let { open = false, onclose }: Props = $props();
 
-  let breakpointsText = $state('5, 10, 15, 20, 29, 34');
+  let breakpointsText = $state('5, 10, 15, 20, 29, 36');
   let preferCarryForward = $state(true);
   let running = $state(false);
   let errorMsg = $state('');
@@ -52,7 +52,7 @@
       return;
     }
     if (parsedBreakpoints.length === 0) {
-      errorMsg = 'Enter at least one valid breakpoint level between 1 and 34.';
+      errorMsg = 'Enter at least one valid breakpoint level between 1 and 36.';
       return;
     }
 
@@ -175,7 +175,7 @@
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
             <div class="space-y-1">
               <label class="text-xs font-medium text-vellum" for="ladder-breakpoints-input">
-                Breakpoints (up to 6 levels, 1–34)
+                Breakpoints (up to 6 levels, 1–36)
               </label>
               <input
                 id="ladder-breakpoints-input"
@@ -183,7 +183,7 @@
                 bind:value={breakpointsText}
                 disabled={running}
                 class="w-full rounded border border-carved bg-void px-2.5 py-1.5 text-xs text-vellum focus:outline-none focus:ring-1 focus:ring-gold"
-                placeholder="5, 10, 15, 20, 29, 34"
+                placeholder="5, 10, 15, 20, 29, 36"
               />
               <div class="text-[10px] text-steel">
                 Parsed: {parsedBreakpoints.length ? parsedBreakpoints.map((l) => `ML ${l}`).join(' → ') : 'None'}

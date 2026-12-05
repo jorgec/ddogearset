@@ -37,11 +37,11 @@ PROC_BONUS_TYPE = 'Proc'
 PROC_PRESENCE_FLAG_TYPES = frozenset({
     'antimagic spike', 'bitter frostbite', 'blunt trauma', 'brazen brilliance',
     'brilliance of the shattered sun', 'burning glory', 'cerulean wave',
-    'coalesced flame', 'coronach', 'dripping with magma', 'eternal fire',
+    'coalesced flame', 'coronach', 'dripping with magma', 'enhanced bloodrage', 'eternal fire',
     'eternal holy burst', 'freezing ice', 'grip of venom', 'inflict blight',
     'legendary negation', 'lightning lash', 'lingering acidic burn',
     'memory of binding', 'memory of butchery', 'mind tear', 'nightsinger',
-    'noxious venom spike', 'overwhelming despair', 'quenched', 'revel in blood',
+    'noxious venom spike', 'overwhelming despair', 'quenched', 'relentlessfury', 'revel in blood',
     'rippling energy', "royalty's frigid response", 'rupturing echo',
     'shadow spike', 'sinister chill', 'sound and silence', 'sounding',
     'spell resonance', 'spell turmoil', 'stone prison', 'tendon slice',
@@ -49,7 +49,38 @@ PROC_PRESENCE_FLAG_TYPES = frozenset({
     'vile grip of the hidden hand', "vulkoor's bite",
     'alchemical fire attunement', 'alchemical water attunement',
     'alchemical air attunement', 'alchemical earth attunement',
+    # Debuffs & Vulnerability markers (curated so "Invulnerability" / "Vulnerability Guard" never match)
+    'fetters of unreality', 'flamebitten', 'frostbite',
+    'firevulnerability', 'electricvulnerability', 'coldvulnerability', 'acidvulnerability',
+    'improved destruction', 'destruction',
+    'improved shattermantle', 'shattermantle',
+    'legendary ash', 'legendary dust', 'legendary vacuum', 'legendary salt', 'legendary ooze',
 })
+
+
+# Bare named <Buff><Type>...</Type></Buff> entries in DDOBuilderV2 whose fixed
+# numeric effects live in ItemBuffs.xml rather than on the item node itself.
+FIXED_NAMED_BUFF_EFFECTS = {
+    "summer's impertinence": (
+        ('SpellCriticalDamage', 'Fire', 'Enhancement', 20.0),
+        ('SpellCriticalDamage', 'Light', 'Enhancement', 20.0),
+    ),
+    "winter's impertinence": (
+        ('SpellCriticalDamage', 'Force', 'Enhancement', 20.0),
+        ('SpellCriticalDamage', 'Negative', 'Enhancement', 20.0),
+    ),
+    "crown of summer:": (
+        ('HealingAmplification', None, 'Enhancement', 15.0),
+        ('MeleePower', None, 'Enhancement', 10.0),
+        ('RangedPower', None, 'Enhancement', 5.0),
+    ),
+    "ghostly": (
+        ('Incorporeality', None, 'Equipment', 10.0),
+        ('GhostTouch', 'All', 'Equipment', 1.0),
+        ('SkillBonus', 'Hide', 'Enhancement', 5.0),
+        ('SkillBonus', 'Move Silently', 'Enhancement', 5.0),
+    ),
+}
 
 
 
@@ -87,12 +118,28 @@ PROC_AUGMENT_ALIASES = {
     'dolorous sparks (legendary)': 'alchemical air attunement',
     'dolorous acid (legendary)': 'alchemical earth attunement',
     'dolorous dimlight (legendary)': 'legendary steam',
-    # Woeful (Legendary) -> Legendary procs
+    # Woeful (Legendary) -> Legendary procs & debuffs
     'woeful flames (legendary)': 'legendary ash',
     'woeful chill (legendary)': 'legendary ice',
     'woeful sparks (legendary)': 'legendary vacuum',
     'woeful acid (legendary)': 'legendary dust',
     'woeful dimlight (legendary)': 'legendary affirmation',
+    'woeful magma (legendary)': 'dripping with magma',
+    'woeful acidburn (legendary)': 'lingering acidic burn',
+    'woeful frostbite (legendary)': 'bitter frostbite',
+    'woeful lightning (legendary)': 'lightning lash',
+    'woeful echoes (legendary)': 'rupturing echo',
+    'woeful energy (legendary)': 'rippling energy',
+    'woeful venom (legendary)': 'grip of venom',
+    'woeful salt (legendary)': 'legendary salt',
+    'woeful shadows (legendary)': 'legendary ooze',
+    # Destruction & Vulnerability augments
+    'miserable destruction (legendary)': 'destruction',
+    'miserable destruction (heroic)': 'destruction',
+    'sovereign rune of destruction': 'destruction',
+    'sparkhorn': 'vulnerability',
+    '1st degree burns': 'vulnerability',
+    '3rd degree burns': 'vulnerability',
 }
 
 

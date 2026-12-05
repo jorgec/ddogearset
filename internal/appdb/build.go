@@ -213,10 +213,11 @@ func LoadBuildWithCatalog(db *sql.DB, catalog CatalogNames, buildUUID string) (L
 
 	var name, buildType string
 	var weaponStyle, offhandStyle, weaponDamageType, armorRestriction, reservedSlot, gearPref, armorJSON, ownedMode sql.NullString
+	var equivJSON, slacksJSON, resAugJSON, raidAugPolicy, rareAugPolicy sql.NullString
 	var maxLevel, minorSlots, raidLimit, maxSearchTime int
-	var maxASF, minMaxDex sql.NullInt64
+	var maxASF, minMaxDex, rareItemLimit sql.NullInt64
 	var unownedPen, raidPen float64
-	var swashbuckling, runearm, isDino, excludeGomf, casterRestrict, maxColorless, reqCentered, enableSetAugs, enableInlineAugs, preventMLBump int
+	var swashbuckling, runearm, isDino, excludeGomf, excludeRare, casterRestrict, maxColorless, reqCentered, enableSetAugs, enableInlineAugs, preventMLBump, enableCrossSlotRepack int
 	err := db.QueryRow(`
 		SELECT name, build_type, weapon_style, offhand_style, weapon_damage_type,
 		       armor_restriction, reserved_minor_artifact_slot, max_level,
@@ -227,7 +228,10 @@ func LoadBuildWithCatalog(db *sql.DB, catalog CatalogNames, buildUUID string) (L
 		       maximize_colorless_first, gear_preference,
 		       armor_restrictions_json, max_asf, min_max_dex, require_centered,
 		       owned_preference_mode, unowned_item_penalty, raid_item_penalty,
-		       enable_set_augments, enable_inline_augments, prevent_augment_ml_bump
+		       enable_set_augments, enable_inline_augments, prevent_augment_ml_bump,
+		       bonus_equivalence_json, tier_slacks_json, reserved_augment_slots_json,
+		       enable_cross_slot_aug_repack,
+		       exclude_rare_items, rare_item_limit, raid_augment_policy, rare_augment_policy
 		  FROM build WHERE uuid = ?`, buildUUID).Scan(
 		&name, &buildType, &weaponStyle, &offhandStyle, &weaponDamageType,
 		&armorRestriction, &reservedSlot, &maxLevel, &minorSlots, &raidLimit,
@@ -235,7 +239,9 @@ func LoadBuildWithCatalog(db *sql.DB, catalog CatalogNames, buildUUID string) (L
 		&casterRestrict, &maxColorless, &gearPref,
 		&armorJSON, &maxASF, &minMaxDex, &reqCentered,
 		&ownedMode, &unownedPen, &raidPen,
-		&enableSetAugs, &enableInlineAugs, &preventMLBump)
+		&enableSetAugs, &enableInlineAugs, &preventMLBump,
+		&equivJSON, &slacksJSON, &resAugJSON, &enableCrossSlotRepack,
+		&excludeRare, &rareItemLimit, &raidAugPolicy, &rareAugPolicy)
 	if err == sql.ErrNoRows {
 		return out, fmt.Errorf("no build with id %s", buildUUID)
 	}
@@ -258,6 +264,20 @@ func LoadBuildWithCatalog(db *sql.DB, catalog CatalogNames, buildUUID string) (L
 	cfg["runearm_use"] = runearm != 0
 	cfg["is_dino_artifact"] = isDino != 0
 	cfg["exclude_gem_of_many_facets"] = excludeGomf != 0
+	cfg["exclude_rare_items"] = excludeRare != 0
+	if rareItemLimit.Valid {
+		cfg["rare_item_limit"] = int(rareItemLimit.Int64)
+	}
+	rap := strings.TrimSpace(raidAugPolicy.String)
+	if rap == "" {
+		rap = "auto"
+	}
+	cfg["raid_augment_policy"] = rap
+	rareAp := strings.TrimSpace(rareAugPolicy.String)
+	if rareAp == "" {
+		rareAp = "auto"
+	}
+	cfg["rare_augment_policy"] = rareAp
 	cfg["caster_restrict_weapon_families"] = casterRestrict != 0
 	cfg["maximize_colorless_first"] = maxColorless != 0
 	pref := strings.TrimSpace(gearPref.String)
@@ -288,6 +308,25 @@ func LoadBuildWithCatalog(db *sql.DB, catalog CatalogNames, buildUUID string) (L
 	cfg["enable_set_augments"] = enableSetAugs != 0
 	cfg["enable_inline_augments"] = enableInlineAugs != 0
 	cfg["prevent_augment_ml_bump"] = preventMLBump != 0
+	cfg["enable_cross_slot_aug_repack"] = enableCrossSlotRepack != 0
+	if equivJSON.Valid && equivJSON.String != "" && equivJSON.String != "[]" {
+		var equivs []map[string]interface{}
+		if err := json.Unmarshal([]byte(equivJSON.String), &equivs); err == nil && len(equivs) > 0 {
+			cfg["bonus_equivalence_rules"] = equivs
+		}
+	}
+	if slacksJSON.Valid && slacksJSON.String != "" && slacksJSON.String != "{}" {
+		var slacks map[string]float64
+		if err := json.Unmarshal([]byte(slacksJSON.String), &slacks); err == nil && len(slacks) > 0 {
+			cfg["tier_slacks"] = slacks
+		}
+	}
+	if resAugJSON.Valid && resAugJSON.String != "" && resAugJSON.String != "{}" {
+		var resAug map[string]int
+		if err := json.Unmarshal([]byte(resAugJSON.String), &resAug); err == nil && len(resAug) > 0 {
+			cfg["reserved_augment_slots"] = resAug
+		}
+	}
 	if weaponDamageType.Valid && weaponDamageType.String != "" {
 		cfg["weapon_damage_type"] = weaponDamageType.String
 	}
@@ -436,7 +475,9 @@ func mergeOrphans(persisted, dynamic []Orphan) []Orphan {
 
 func loadPriorities(db *sql.DB, buildUUID string) ([]map[string]interface{}, error) {
 	rows, err := db.Query(
-		"SELECT raw_text, tier, cap, min_floor FROM build_priority WHERE build_uuid = ? ORDER BY position",
+		`SELECT raw_text, tier, cap, min_floor,
+		        weight, weight_unit, tolerance, parity, base_score, sub_selections_json
+		   FROM build_priority WHERE build_uuid = ? ORDER BY position`,
 		buildUUID)
 	if err != nil {
 		return nil, fmt.Errorf("reading priorities: %w", err)
@@ -447,8 +488,11 @@ func loadPriorities(db *sql.DB, buildUUID string) ([]map[string]interface{}, err
 	for rows.Next() {
 		var text string
 		var tier int
-		var cap, minFloor sql.NullFloat64
-		if err := rows.Scan(&text, &tier, &cap, &minFloor); err != nil {
+		var cap, minFloor, weight, tolerance sql.NullFloat64
+		var weightUnit, parity, subSelJSON sql.NullString
+		var baseScore sql.NullInt64
+		if err := rows.Scan(&text, &tier, &cap, &minFloor,
+			&weight, &weightUnit, &tolerance, &parity, &baseScore, &subSelJSON); err != nil {
 			return nil, fmt.Errorf("reading priority: %w", err)
 		}
 		entry := map[string]interface{}{"stat": text, "tier": tier}
@@ -457,6 +501,27 @@ func loadPriorities(db *sql.DB, buildUUID string) ([]map[string]interface{}, err
 		}
 		if minFloor.Valid {
 			entry["min_floor"] = int(minFloor.Float64)
+		}
+		if weight.Valid {
+			entry["weight"] = weight.Float64
+		}
+		if weightUnit.Valid && weightUnit.String != "" {
+			entry["weight_unit"] = weightUnit.String
+		}
+		if tolerance.Valid {
+			entry["tolerance"] = tolerance.Float64
+		}
+		if parity.Valid && parity.String != "" {
+			entry["parity"] = parity.String
+		}
+		if baseScore.Valid {
+			entry["base_score"] = int(baseScore.Int64)
+		}
+		if subSelJSON.Valid && subSelJSON.String != "" {
+			var subs []string
+			if err := json.Unmarshal([]byte(subSelJSON.String), &subs); err == nil && len(subs) > 0 {
+				entry["sub_selections"] = subs
+			}
 		}
 		out = append(out, entry)
 	}

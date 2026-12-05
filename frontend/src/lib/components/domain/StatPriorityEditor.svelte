@@ -60,6 +60,94 @@
   let capDraft = '';
   let editingFloorKey: string | null = null;
   let floorDraft = '';
+  let openSubSelKey: string | null = null;
+
+  const WILDCARD_SUB_OPTIONS: Record<string, { label: string; stat: string }[]> = {
+      'any debuff': [
+          { label: 'Legendary Salt (Slow)', stat: 'legendary salt' },
+          { label: 'Legendary Dust (PRR / Hamp)', stat: 'legendary dust' },
+          { label: 'Vulnerability (All)', stat: 'vulnerability' },
+          { label: 'Legendary Ash (MRR / SP)', stat: 'legendary ash' },
+          { label: 'Legendary Ooze (PRR / MRR)', stat: 'legendary ooze' },
+          { label: 'Destruction (AC / Fort)', stat: 'destruction' },
+          { label: 'Shattermantle (SR)', stat: 'shattermantle' },
+          { label: 'Freezing Ice / Legendary Ice', stat: 'freezing ice' },
+      ],
+      'any weapon proc': [
+          { label: 'Dripping with Magma', stat: 'dripping with magma' },
+          { label: 'Bitter Frostbite', stat: 'bitter frostbite' },
+          { label: 'Lightning Lash', stat: 'lightning lash' },
+          { label: 'Lingering Acidic Burn', stat: 'lingering acidic burn' },
+          { label: 'Rippling Energy', stat: 'rippling energy' },
+          { label: 'Rupturing Echo', stat: 'rupturing echo' },
+          { label: 'Alchemical Fire Attunement', stat: 'alchemical fire attunement' },
+          { label: 'Alchemical Water Attunement', stat: 'alchemical water attunement' },
+          { label: 'Alchemical Air Attunement', stat: 'alchemical air attunement' },
+          { label: 'Alchemical Earth Attunement', stat: 'alchemical earth attunement' },
+          { label: 'Legendary Salt', stat: 'legendary salt' },
+          { label: 'Legendary Dust', stat: 'legendary dust' },
+          { label: 'Vulnerability', stat: 'vulnerability' },
+      ],
+      'any damage proc': [
+          { label: 'Dripping with Magma (Fire)', stat: 'dripping with magma' },
+          { label: 'Bitter Frostbite (Cold)', stat: 'bitter frostbite' },
+          { label: 'Lightning Lash (Electric)', stat: 'lightning lash' },
+          { label: 'Lingering Acidic Burn (Acid)', stat: 'lingering acidic burn' },
+          { label: 'Rippling Energy (Force)', stat: 'rippling energy' },
+          { label: 'Rupturing Echo (Sonic)', stat: 'rupturing echo' },
+          { label: 'Grip of Venom (Poison)', stat: 'grip of venom' },
+          { label: 'Revel in Blood (Bleed)', stat: 'revel in blood' },
+      ],
+      'any elemental attunement': [
+          { label: 'Alchemical Fire Attunement', stat: 'alchemical fire attunement' },
+          { label: 'Alchemical Water Attunement', stat: 'alchemical water attunement' },
+          { label: 'Alchemical Air Attunement', stat: 'alchemical air attunement' },
+          { label: 'Alchemical Earth Attunement', stat: 'alchemical earth attunement' },
+      ],
+  };
+
+  function subOptionsFor(stat: string) {
+      return WILDCARD_SUB_OPTIONS[stat.trim().toLowerCase()] ?? null;
+  }
+
+  function toggleSubSelection(tier: Tier, stat: string, subStat: string) {
+      const next = cloneLanes(lanes);
+      const idx = next[tier].findIndex((c) => c.stat === stat);
+      if (idx < 0) return;
+      const cur = new Set(next[tier][idx].sub_selections ?? []);
+      if (cur.has(subStat)) cur.delete(subStat);
+      else cur.add(subStat);
+      if (cur.size === 0) {
+          delete next[tier][idx].sub_selections;
+      } else {
+          next[tier][idx].sub_selections = [...cur];
+      }
+      commit(next);
+  }
+
+  function clearSubSelections(tier: Tier, stat: string) {
+      const next = cloneLanes(lanes);
+      const idx = next[tier].findIndex((c) => c.stat === stat);
+      if (idx < 0) return;
+      delete next[tier][idx].sub_selections;
+      commit(next);
+  }
+
+  function splitSubSelections(tier: Tier, stat: string) {
+      const chip = lanes[tier].find((c) => c.stat === stat);
+      const subs = chip?.sub_selections ?? [];
+      if (subs.length === 0) return;
+      const next = cloneLanes(lanes);
+      const idx = next[tier].findIndex((c) => c.stat === stat);
+      if (idx >= 0) next[tier].splice(idx, 1);
+      for (const s of subs) {
+          if (!findTier(next, s)) {
+              next[tier].push({ stat: s });
+          }
+      }
+      commit(next);
+      openSubSelKey = null;
+  }
 
   $: unmatched = new Set(
       ($resultStore?.unmatchedPriorities ?? []).map((s: string) => s.toLowerCase())
@@ -315,6 +403,7 @@
       >
         {#each dndItems[tier] as chip, idx (chip.id)}
           <!-- svelte-ignore a11y-no-noninteractive-tabindex -->
+          <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
           <div
             use:registerChipNode={chip.stat}
             animate:flip={{duration: FLIP_MS}}
@@ -337,6 +426,15 @@
                   class="shrink-0 rounded bg-destructive/20 text-crimson px-1.5 py-0.5 text-[10px] font-semibold"
                   title="The last solve found no sources for this stat in the data files."
                 >no matches</span>
+              {/if}
+              {#if chip.weight_unit === 'per_point' && chip.weight}
+                <span class="shrink-0 rounded bg-gold/15 border border-gold/40 text-gold px-1.5 py-0.5 text-[10px]">{chip.weight}/pt</span>
+              {/if}
+              {#if chip.tolerance}
+                <span class="shrink-0 rounded bg-arcane/15 border border-arcane/40 text-arcane px-1.5 py-0.5 text-[10px]">±{chip.tolerance}</span>
+              {/if}
+              {#if chip.parity === 'even'}
+                <span class="shrink-0 rounded bg-gold/15 border border-gold/40 text-gold px-1.5 py-0.5 text-[10px]">even</span>
               {/if}
 
               <div class="ml-auto flex items-center gap-1.5 shrink-0">
@@ -370,6 +468,18 @@
                     <option value={String(t)}>T{t}</option>
                   {/each}
                 </select>
+
+                {#if subOptionsFor(chip.stat)}
+                  <button
+                    type="button"
+                    class="rounded border px-1.5 py-0.5 text-[10px] transition-colors {chip.sub_selections?.length ? 'border-gold/60 bg-gold/15 text-gold' : 'border-border text-muted-foreground hover:text-foreground hover:border-primary'}"
+                    on:click={() => {
+                      const k = capKey(tier, chip.id);
+                      openSubSelKey = openSubSelKey === k ? null : k;
+                    }}
+                    title="Filter which procs/debuffs satisfy this wildcard (OR semantics)"
+                  >{chip.sub_selections?.length ? `filter (${chip.sub_selections.length})` : 'filter: all'}</button>
+                {/if}
 
                 {#if editingFloorKey === capKey(tier, chip.id)}
                   <input
@@ -419,6 +529,49 @@
 
             {#if noteForStat(chip.stat)}
               <p class="mt-1 pl-6 text-[10px] text-muted-foreground italic">{noteForStat(chip.stat)}</p>
+            {/if}
+
+            {#if openSubSelKey === capKey(tier, chip.id)}
+              {@const opts = subOptionsFor(chip.stat) ?? []}
+              <div class="mt-2 ml-6 rounded border border-carved bg-void/70 p-2 space-y-2">
+                <div class="flex items-center justify-between text-[10px] text-steel">
+                  <span>Match any checked (leave all unchecked for any):</span>
+                  <div class="flex items-center gap-2">
+                    {#if chip.sub_selections?.length}
+                      <button
+                        type="button"
+                        on:click={() => clearSubSelections(tier, chip.stat)}
+                        class="text-steel hover:text-vellum underline"
+                      >All</button>
+                      <button
+                        type="button"
+                        on:click={() => splitSubSelections(tier, chip.stat)}
+                        class="text-gold hover:underline"
+                        title="Replace this wildcard with individual priorities so all checked ones are sought simultaneously"
+                      >Split as individual</button>
+                    {/if}
+                    <button
+                      type="button"
+                      on:click={() => (openSubSelKey = null)}
+                      class="text-steel hover:text-vellum"
+                    >Done</button>
+                  </div>
+                </div>
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-1">
+                  {#each opts as opt (opt.stat)}
+                    {@const checked = (chip.sub_selections ?? []).includes(opt.stat)}
+                    <label class="flex items-center gap-1.5 text-[11px] text-vellum cursor-pointer">
+                      <input
+                        type="checkbox"
+                        {checked}
+                        on:change={() => toggleSubSelection(tier, chip.stat, opt.stat)}
+                        class="h-3 w-3 rounded border-input text-gold"
+                      />
+                      <span class="truncate">{opt.label}</span>
+                    </label>
+                  {/each}
+                </div>
+              </div>
             {/if}
           </div>
         {/each}

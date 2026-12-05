@@ -11,9 +11,14 @@
   let filigreeSearchTimeout: any;
   let filigreeSetFilter = "";
 
-  let weaponSlots = 10;
-  
-  $: artifactSlots = $configStore?.minor_artifact_filigree_slots || 0;
+  $: maxLevel = $configStore?.max_level || 36;
+  $: weaponSlots = maxLevel >= 20 ? Math.min(10, Math.max(0, $configStore?.weapon_filigree_slots ?? 10)) : 0;
+  $: artifactSlots =
+    maxLevel < 20
+      ? 0
+      : maxLevel < 29
+        ? Math.min(1, $configStore?.minor_artifact_filigree_slots || 0)
+        : ($configStore?.minor_artifact_filigree_slots || 0);
 
   $: uniqueFiligreeSets = Array.from(new Set(availableFiligrees.map(f => f.SetName))).filter(Boolean).sort();
   $: filteredFiligrees = availableFiligrees.filter(f => !filigreeSetFilter || f.SetName === filigreeSetFilter);
@@ -118,7 +123,11 @@
             <div class="flex flex-col items-center justify-center h-64 text-center">
                 <svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" class="text-muted-foreground mb-4 opacity-50"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 9h18"/><path d="M9 21V9"/></svg>
                 <h3 class="text-lg font-medium text-foreground">No Sentient Items Equipped</h3>
-                <p class="text-sm text-muted-foreground max-w-sm mt-1">Equip a Minor Artifact or a Level 20+ Weapon in the Gearset Editor to add filigrees.</p>
+                <p class="text-sm text-muted-foreground max-w-sm mt-1">
+                  {maxLevel < 20
+                    ? 'Sentient Weapons and Minor Artifacts (filigrees) are only available starting at Level 20.'
+                    : 'Equip a Minor Artifact or a Level 20+ Weapon in the Gearset Editor to add filigrees.'}
+                </p>
             </div>
         {/if}
 

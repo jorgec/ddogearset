@@ -336,3 +336,286 @@ func TestSearchCatalogByStat(t *testing.T) {
 	}
 	t.Logf("Native Go SearchCatalogByStat returned %d rows in %v", len(entries), elapsed)
 }
+
+func TestSummersImpertinenceAndStacking(t *testing.T) {
+	db, _ := openBundledCatalog(t)
+	prios := []string{"fire spellcriticaldamage", "light spellcriticaldamage"}
+	byName, missing, err := rules.ResolveEquippedItems(db, []string{"Staff of the Summer Solstice"}, prios)
+	if err != nil || len(missing) > 0 {
+		t.Fatalf("ResolveEquippedItems failed: err=%v missing=%v", err, missing)
+	}
+	it := byName["Staff of the Summer Solstice"]
+	var gotFire, gotLight bool
+	for _, b := range it.Buffs {
+		if b.Stat == "fire spellcriticaldamage" && b.BonusType == "Enhancement" && b.Value == 20 {
+			gotFire = true
+		}
+		if b.Stat == "light spellcriticaldamage" && b.BonusType == "Enhancement" && b.Value == 20 {
+			gotLight = true
+		}
+	}
+	if !gotFire || !gotLight {
+		t.Fatalf("expected +20 Enhancement fire & light spellcriticaldamage on Staff of the Summer Solstice, got %+v", it.Buffs)
+	}
+
+	// Verify it respects Enhancement non-stacking rules when evaluated alongside another Enhancement fire intensity item.
+	ev := rules.EvaluateGearset(
+		[]rules.EquippedSlot{
+			{Slot: "Weapon1", Item: it},
+			{Slot: "Ring_1", Item: rules.ItemRecord{
+				Name:  "Mock Higher Fire Crit",
+				Buffs: []rules.Buff{{Stat: "fire spellcriticaldamage", BonusType: "Enhancement", Value: 23}},
+			}},
+			{Slot: "Necklace", Item: rules.ItemRecord{
+				Name:  "Mock Insightful Fire Crit",
+				Buffs: []rules.Buff{{Stat: "fire spellcriticaldamage", BonusType: "Insightful", Value: 12}},
+			}},
+		},
+		nil, nil, nil, nil,
+		[]rules.PriorityEntry{{Stat: "fire spellcriticaldamage", Tier: 1}},
+		nil, nil,
+	)
+	if got := ev.RealizedStats["fire spellcriticaldamage"]; got != 35 {
+		t.Fatalf("expected max(20,23)+12 = 35 (no Enhancement double-counting), got %v", got)
+	}
+}
+
+func TestBlightAndMoonlitHauntCoverageAndNoDoubleCounting(t *testing.T) {
+	db, _ := openBundledCatalog(t)
+	prios := []string{
+		"acid spellpower", "evil spellpower", "negative spellpower", "poison spellpower",
+		"force spellpower", "physical spellpower",
+		"acid spelllore", "evil spelllore", "negative spelllore", "poison spelllore",
+		"force spelllore", "physical spelllore",
+	}
+	byName, missing, err := rules.ResolveEquippedItems(db, []string{"Legendary Bramble-Casters", "Staff of the Winter Solstice"}, prios)
+	if err != nil || len(missing) > 0 {
+		t.Fatalf("ResolveEquippedItems failed: err=%v missing=%v", err, missing)
+	}
+
+	bramble := byName["Legendary Bramble-Casters"]
+	brambleStats := make(map[string]float64)
+	for _, b := range bramble.Buffs {
+		brambleStats[b.Stat] = b.Value
+	}
+	for _, st := range []string{"acid spellpower", "evil spellpower", "negative spellpower", "poison spellpower"} {
+		if brambleStats[st] != 151 {
+			t.Errorf("Legendary Bramble-Casters expected 151 %s, got %v", st, brambleStats[st])
+		}
+	}
+	for _, st := range []string{"acid spelllore", "evil spelllore", "negative spelllore", "poison spelllore"} {
+		if brambleStats[st] != 22 {
+			t.Errorf("Legendary Bramble-Casters expected 22 %s, got %v", st, brambleStats[st])
+		}
+	}
+
+	winter := byName["Staff of the Winter Solstice"]
+	winterStats := make(map[string]float64)
+	for _, b := range winter.Buffs {
+		winterStats[b.Stat] = b.Value
+	}
+	for _, st := range []string{"negative spellpower", "force spellpower", "physical spellpower", "poison spellpower"} {
+		if winterStats[st] != 148 {
+			t.Errorf("Staff of the Winter Solstice expected 148 %s, got %v", st, winterStats[st])
+		}
+	}
+	for _, st := range []string{"negative spelllore", "force spelllore", "physical spelllore", "poison spelllore"} {
+		if winterStats[st] != 22 {
+			t.Errorf("Staff of the Winter Solstice expected 22 %s, got %v", st, winterStats[st])
+		}
+	}
+
+	// Equipping both must NOT double-count Equipment Negative/Poison Spellpower:
+	// max(151, 148) Equipment + 29 Implement (from Staff of the Winter Solstice) = 180.
+	ev := rules.EvaluateGearset(
+		[]rules.EquippedSlot{
+			{Slot: "Gloves", Item: bramble},
+			{Slot: "Weapon1", Item: winter},
+		},
+		nil, nil, nil, nil,
+		[]rules.PriorityEntry{
+			{Stat: "negative spellpower", Tier: 1},
+			{Stat: "force spellpower", Tier: 1},
+		},
+		nil, nil,
+	)
+	if got := ev.RealizedStats["negative spellpower"]; got != 180 {
+		t.Fatalf("expected non-stacking Equipment(151) + Implement(29) negative spellpower = 180, got %v", got)
+	}
+	if got := ev.RealizedStats["force spellpower"]; got != 177 {
+		t.Fatalf("expected Equipment(148) + Implement(29) force spellpower = 177, got %v", got)
+	}
+}
+
+func TestProcAndDebuffWildcards(t *testing.T) {
+	// False positives: Invulnerability and Vulnerability Guard must NOT match vulnerability or any debuff.
+	if rules.IsProcPresenceFlagType("Invulnerability") {
+		t.Fatal("Invulnerability must not be classified as a proc flag")
+	}
+	if rules.IsProcPresenceFlagType("Vulnerability Guard") {
+		t.Fatal("Vulnerability Guard must not be classified as a proc flag")
+	}
+	if got := rules.ProcPriorityMatches("Dripping with Magma", []string{"any weapon proc", "any damage proc", "any debuff"}, true, nil); len(got) != 2 {
+		t.Fatalf("expected Dripping with Magma to match [any weapon proc, any damage proc], got %v", got)
+	}
+	if got := rules.ProcPriorityMatches("Dripping with Magma", []string{"any weapon proc"}, false, nil); len(got) != 0 {
+		t.Fatalf("expected non-weapon source not to match any weapon proc, got %v", got)
+	}
+	if got := rules.ProcPriorityMatches("Legendary Vacuum", []string{"vulnerability", "any debuff"}, true, map[string][]string{"any debuff": {"salt", "vulnerability"}}); len(got) != 2 {
+		t.Fatalf("expected Legendary Vacuum to match vulnerability and filtered any debuff, got %v", got)
+	}
+	if got := rules.ProcPriorityMatches("Legendary Ash", []string{"any debuff"}, true, map[string][]string{"any debuff": {"salt", "dust"}}); len(got) != 0 {
+		t.Fatalf("expected Legendary Ash not to match salt/dust sub-selection, got %v", got)
+	}
+}
+
+func TestBundledCatalogRareAndRaidFiltering(t *testing.T) {
+	db, _ := openBundledCatalog(t)
+	defer db.Close()
+
+	// ExcludeRareItems=true should drop rare items unless owned/pre-equipped.
+	itemsExcl, err := rules.ParseItemsForSolve(db, rules.SolveItemsRequest{
+		MaxML:            34,
+		Priorities:       []string{"strength"},
+		ExcludeRareItems: true,
+	})
+	if err != nil {
+		t.Fatalf("ParseItemsForSolve excl: %v", err)
+	}
+	for _, it := range itemsExcl {
+		if it.IsRare {
+			t.Fatalf("expected no rare items when ExcludeRareItems=true, got %q (%s)", it.Name, it.RareSource)
+		}
+	}
+
+	// Owned bypass: explicitly owned rare item survives ExcludeRareItems=true.
+	itemsOwned, err := rules.ParseItemsForSolve(db, rules.SolveItemsRequest{
+		MaxML:                34,
+		Priorities:           []string{"strength"},
+		ExcludeRareItems:     true,
+		BypassRareOwnedNames: []string{"Perfected Bloodstone"},
+	})
+	if err != nil {
+		t.Fatalf("ParseItemsForSolve owned: %v", err)
+	}
+	foundPerfected := false
+	for _, it := range itemsOwned {
+		if it.Name == "Perfected Bloodstone" {
+			foundPerfected = true
+			if !it.IsRare || !it.IsRaid {
+				t.Fatalf("expected Perfected Bloodstone to be both IsRare and IsRaid, got rare=%v raid=%v", it.IsRare, it.IsRaid)
+			}
+		}
+	}
+	if !foundPerfected {
+		t.Fatal("expected owned Perfected Bloodstone to bypass ExcludeRareItems")
+	}
+
+	// Augment exclusion: ExcludeRaidAugments=true & ExcludeRareAugments=true.
+	augs, err := rules.ParseAugmentsForSolve(db, rules.SolveAugmentsRequest{
+		MaxML:               34,
+		Priorities:          []string{"strength", "constitution", "spell_crit_chance"},
+		ExcludeRareAugments: true,
+		ExcludeRaidAugments: true,
+		IncludeSetAugs:      true,
+	})
+	if err != nil {
+		t.Fatalf("ParseAugmentsForSolve: %v", err)
+	}
+	for _, a := range augs {
+		if a.IsRare || a.IsRaid {
+			t.Fatalf("expected no rare/raid augments when excluded, got %q (rare=%v raid=%v src=%s)", a.Name, a.IsRare, a.IsRaid, a.RareSource)
+		}
+	}
+}
+
+func TestProfaneWellRoundedAndNamedBuffs(t *testing.T) {
+	db, _ := openBundledCatalog(t)
+	defer db.Close()
+
+	priorities := []string{
+		"intelligence",
+		"constitution",
+		"melee power",
+		"healing amplification",
+		"incorporeality",
+		"hit points %",
+	}
+	items, missing, err := rules.ResolveEquippedItems(db, []string{
+		"Legendary Belt of Bold Brilliance",
+		"Legendary Helm of the Sun's Wrath",
+		"Legendary Goggles of the Berserker",
+		"Baphomet's Reign",
+	}, priorities)
+	if err != nil {
+		t.Fatalf("ResolveEquippedItems: %v", err)
+	}
+	if len(missing) > 0 {
+		t.Fatalf("missing items: %v", missing)
+	}
+
+	ev := rules.EvaluateGearset(
+		[]rules.EquippedSlot{
+			{Slot: "Belt", Item: items["Legendary Belt of Bold Brilliance"]},
+			{Slot: "Helmet", Item: items["Legendary Helm of the Sun's Wrath"]},
+			{Slot: "Goggles", Item: items["Legendary Goggles of the Berserker"]},
+			{Slot: "Ring1", Item: items["Baphomet's Reign"]},
+		},
+		nil, nil, nil, nil,
+		[]rules.PriorityEntry{
+			{Stat: "intelligence", Tier: 1},
+			{Stat: "constitution", Tier: 1},
+			{Stat: "melee power", Tier: 1},
+			{Stat: "healing amplification", Tier: 2},
+			{Stat: "incorporeality", Tier: 2},
+			{Stat: "hit points %", Tier: 3},
+		},
+		nil, nil,
+	)
+
+	// Belt gives +6 Insightful Int + +3 Profane Int = 9.
+	if got := ev.RealizedStats["intelligence"]; got != 9 {
+		t.Errorf("expected intelligence = 9 (6 Insightful + 3 Profane Well Rounded), got %v", got)
+	}
+	if got := ev.RealizedStats["constitution"]; got != 3 {
+		t.Errorf("expected constitution = 3 (Profane Well Rounded), got %v", got)
+	}
+	if got := ev.RealizedStats["melee power"]; got != 10 {
+		t.Errorf("expected melee power = 10 (Crown of Summer:), got %v", got)
+	}
+	// 15 Exceptional (Belt) + 15 Enhancement (Crown of Summer:) = 30
+	if got := ev.RealizedStats["healing amplification"]; got != 30 {
+		t.Errorf("expected healing amplification = 30 (15 Exceptional + 15 Enhancement), got %v", got)
+	}
+	if got := ev.RealizedStats["incorporeality"]; got != 10 {
+		t.Errorf("expected incorporeality = 10 (Ghostly), got %v", got)
+	}
+	if got := ev.RealizedStats["hit points %"]; got != 15 {
+		t.Errorf("expected hit points %% = 15 (Legendary Conditioning), got %v", got)
+	}
+}
+
+func TestDiscontinuedLegacyToEEItemsExcluded(t *testing.T) {
+	db, _ := openBundledCatalog(t)
+	defer db.Close()
+
+	items, err := rules.ParseItemsForSolve(db, rules.SolveItemsRequest{
+		MaxML:      36,
+		Priorities: []string{"cold spellpower", "cold spelllore", "prr"},
+	})
+	if err != nil {
+		t.Fatalf("ParseItemsForSolve: %v", err)
+	}
+	foundRevamped := false
+	for _, it := range items {
+		if it.Name == "+7 Glaciation Epic Doused Bastard Sword" {
+			t.Fatalf("expected discontinued legacy ToEE item %q to be excluded", it.Name)
+		}
+		if it.Name == "Legendary The Earth and the Sky" {
+			foundRevamped = true
+		}
+	}
+	if !foundRevamped {
+		t.Fatal("expected revamped ToEE item Legendary The Earth and the Sky to remain included")
+	}
+}

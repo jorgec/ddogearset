@@ -25,15 +25,17 @@ type Buff struct {
 }
 
 type ItemRecord struct {
-	Name   string
-	File   string
-	ML     int
-	Slots  []string
-	Buffs  []Buff
-	Sets   []string
-	Minor  bool
-	IsRaid bool
-	Pack   *string
+	Name       string
+	File       string
+	ML         int
+	Slots      []string
+	Buffs      []Buff
+	Sets       []string
+	Minor      bool
+	IsRaid     bool
+	IsRare     bool
+	RareSource string
+	Pack       *string
 }
 
 type AugmentRecord struct {
@@ -44,6 +46,9 @@ type AugmentRecord struct {
 	Sets             []string
 	SuppressSetBonus bool
 	IsInline         bool
+	IsRare           bool
+	IsRaid           bool
+	RareSource       string
 	ML               int
 }
 
@@ -83,13 +88,15 @@ type SlotBuff struct {
 }
 
 type SlotItemInfo struct {
-	Name   string     `json:"name"`
-	File   string     `json:"file,omitempty"`
-	ML     int        `json:"ml"`
-	IsRaid bool       `json:"is_raid"`
-	Pack   *string    `json:"pack"`
-	Minor  bool       `json:"minor"`
-	Buffs  []SlotBuff `json:"buffs"`
+	Name       string     `json:"name"`
+	File       string     `json:"file,omitempty"`
+	ML         int        `json:"ml"`
+	IsRaid     bool       `json:"is_raid"`
+	IsRare     bool       `json:"is_rare,omitempty"`
+	RareSource string     `json:"rare_source,omitempty"`
+	Pack       *string    `json:"pack"`
+	Minor      bool       `json:"minor"`
+	Buffs      []SlotBuff `json:"buffs"`
 }
 
 type SlotAugment struct {
@@ -161,7 +168,9 @@ type EvalResult struct {
 	GearSet             map[string]string      `json:"gearSet"`
 	RealizedStats       map[string]float64     `json:"realizedStats"`
 	OtherStats          map[string]float64     `json:"otherStats"`
-	ActiveSets          []string               `json:"activeSets"`
+	ActiveSets           []string               `json:"activeSets"`
+	EquivalentSetMembers map[string][]string    `json:"equivalentSetMembers,omitempty"`
+	FreeAugmentSlots     map[string]int         `json:"freeAugmentSlots,omitempty"`
 	Filigrees           map[string][]string    `json:"filigrees"`
 	AllEffects          map[string][]string    `json:"allEffects"`
 	AllEffectsDetail    []EffectDetail         `json:"allEffectsDetail"`
@@ -691,8 +700,10 @@ func EvaluateGearset(
 				Name:   eq.Item.Name,
 				File:   eq.Item.File,
 				ML:     eq.Item.ML,
-				IsRaid: eq.Item.IsRaid,
-				Pack:   eq.Item.Pack,
+				IsRaid:     eq.Item.IsRaid,
+				IsRare:     eq.Item.IsRare,
+				RareSource: eq.Item.RareSource,
+				Pack:       eq.Item.Pack,
 				Minor:  eq.Item.Minor,
 				Buffs:  itemBuffsOut,
 			},

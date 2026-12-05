@@ -66,6 +66,7 @@ type SolveRequest struct {
 	Swashbuckling              bool                   `json:"swashbuckling"`
 	OffhandStyle               string                 `json:"offhand_style"`
 	WeaponDamageType           string                 `json:"weapon_damage_type"`
+	WeaponType                 string                 `json:"weapon_type"`
 	CasterRestrictWeaponFam    *bool                  `json:"caster_restrict_weapon_families"`
 	RunearmUse                 bool                   `json:"runearm_use"`
 	StatPriorities             []rules.PriorityInput  `json:"stat_priorities"`
@@ -73,10 +74,15 @@ type SolveRequest struct {
 	AllowedArmorTypes          []string               `json:"allowed_armor_types"`
 	ReservedMinorArtifactSlot  string                 `json:"reserved_minor_artifact_slot"`
 	MinorArtifactFiligreeSlots *int                   `json:"minor_artifact_filigree_slots"`
+	WeaponFiligreeSlots        *int                   `json:"weapon_filigree_slots"`
 	ExcludeGemOfManyFacets     bool                   `json:"exclude_gem_of_many_facets"`
+	ExcludeRareItems           bool                   `json:"exclude_rare_items"`
 	ExcludedPacks              []string               `json:"excluded_packs"`
 	ExcludedItems              []string               `json:"excluded_items"`
 	RaidItemLimit              *int                   `json:"raid_item_limit"`
+	RareItemLimit              *int                   `json:"rare_item_limit,omitempty"`
+	RaidAugmentPolicy          string                 `json:"raid_augment_policy,omitempty"`
+	RareAugmentPolicy          string                 `json:"rare_augment_policy,omitempty"`
 	IsDinoArtifact             bool                   `json:"is_dino_artifact"`
 	PreEquipped                map[string]string      `json:"pre_equipped"`
 	PreFilledAugments          map[string]interface{} `json:"pre_filled_augments"`
@@ -92,17 +98,51 @@ type SolveRequest struct {
 	MinMaxDex                  *int                   `json:"min_max_dex"`
 	RequireCentered            bool                   `json:"require_centered"`
 	PreventAugmentMLBump       bool                   `json:"prevent_augment_ml_bump"`
-	OwnedNames                 []string               `json:"owned_items"`
+	OwnedNames                 []string               `json:"owned_item_names"`
 	OwnedPreferenceMode        string                 `json:"owned_preference_mode"`
 	UnownedItemPenalty         float64                `json:"unowned_item_penalty"`
 	RaidItemPenalty            float64                `json:"raid_item_penalty"`
-	TopK                       int                    `json:"top_k,omitempty"`
-	TopKMinDiff                int                    `json:"top_k_min_diff,omitempty"`
+	TopK                       int                          `json:"top_k,omitempty"`
+	TopKMinDiff                int                          `json:"diversity_min_diff,omitempty"`
+	BonusEquivalenceRules      []rules.BonusEquivalenceRule `json:"bonus_equivalence_rules,omitempty"`
+	TierSlacks                 map[int]float64              `json:"tier_slacks,omitempty"`
+	ReservedAugmentSlots       map[string]int               `json:"reserved_augment_slots,omitempty"`
+	EnableCrossSlotAugRepack   *bool                        `json:"enable_cross_slot_aug_repack,omitempty"`
+}
+
+// ResolveExcludeRaidAugments determines whether raid-ingredient augments should be
+// filtered out: "exclude" -> true, "allow" -> false, "auto"/"" -> true iff RaidItemLimit == 0.
+func ResolveExcludeRaidAugments(raidLimit *int, policy string) bool {
+	switch strings.ToLower(strings.TrimSpace(policy)) {
+	case "exclude":
+		return true
+	case "allow":
+		return false
+	default:
+		return raidLimit != nil && *raidLimit == 0
+	}
+}
+
+// ResolveExcludeRareAugments determines whether rare-drop augments should be
+// filtered out: "exclude" -> true, "allow" -> false, "auto"/"" -> follows ExcludeRareItems.
+func ResolveExcludeRareAugments(excludeRareItems bool, policy string) bool {
+	switch strings.ToLower(strings.TrimSpace(policy)) {
+	case "exclude":
+		return true
+	case "allow":
+		return false
+	default:
+		return excludeRareItems
+	}
 }
 
 // ResolveWeaponLists computes W1/W2 filters matching python/solver.py.
 func ResolveWeaponLists(req SolveRequest) (w1List, w2List []string, requireW2 bool, w1Elig, w2Elig []string) {
+	exactWT := strings.ToLower(strings.TrimSpace(req.WeaponType))
 	if req.BuildType == "Tank" {
+		if exactWT != "" {
+			return []string{exactWT}, []string{"large shield"}, true, []string{exactWT}, []string{"large shield"}
+		}
 		return []string{"longsword"}, []string{"large shield"}, true, []string{"longsword"}, []string{"large shield"}
 	}
 
@@ -188,6 +228,10 @@ func ResolveWeaponLists(req SolveRequest) (w1List, w2List []string, requireW2 bo
 		w1List = oneHandedWeaponTypes
 		w2List = []string{"orb"}
 		requireW2 = true
+	case "Stick and Shield":
+		w1List = oneHandedWeaponTypes
+		w2List = shieldTypes
+		requireW2 = true
 	case "Stick and Runearm":
 		w1List = oneHandedWeaponTypes
 		w2List = runearmOffhand
@@ -214,9 +258,17 @@ func ResolveWeaponLists(req SolveRequest) (w1List, w2List []string, requireW2 bo
 		w2List = twfWeapons
 	}
 
-	if req.BuildType == "Melee" && req.WeaponDamageType != "" {
+	if req.BuildType == "Melee" && req.WeaponDamageType != "" && exactWT == "" {
 		if dtList := weaponTypesForDamageType(req.WeaponDamageType); len(dtList) > 0 {
 			w1Elig = dtList
+		}
+	}
+	if req.BuildType != "Caster" && exactWT != "" {
+		w1List = []string{exactWT}
+		if req.BuildType == "Ranged" {
+			w1Elig = []string{exactWT}
+		} else {
+			w1Elig = nil
 		}
 	}
 
@@ -286,7 +338,7 @@ func RunOptimization(db *sql.DB, req SolveRequest) (rules.EvalResult, SolveRepor
 
 	maxML := req.MaxLevel
 	if maxML <= 0 {
-		maxML = 34
+		maxML = 36
 	}
 	w1List, w2List, reqW2, w1Elig, w2Elig := ResolveWeaponLists(req)
 
@@ -311,10 +363,12 @@ func RunOptimization(db *sql.DB, req SolveRequest) (rules.EvalResult, SolveRepor
 		}
 	}
 
+	subSel := rules.BuildPrioritySubSelections(entries)
 	items, err := rules.ParseItemsForSolve(db, rules.SolveItemsRequest{
-		MaxML:             maxML,
-		MinML:             req.MinLevel,
-		Priorities:        priorityNames,
+		MaxML:                 maxML,
+		MinML:                 req.MinLevel,
+		Priorities:            priorityNames,
+		PrioritySubSelections: subSel,
 		AllowedArmor:      req.ArmorRestriction,
 		AllowedArmorTypes: req.AllowedArmorTypes,
 		AllowedW1:         w1List,
@@ -322,13 +376,15 @@ func RunOptimization(db *sql.DB, req SolveRequest) (rules.EvalResult, SolveRepor
 		AllowGoMF:         !req.ExcludeGemOfManyFacets,
 		ArtSlotInput:      artSlotInput,
 		ExcludedPacks:     req.ExcludedPacks,
-		PreEquippedNames:  preEqNames,
-		OwnedNames:        ownedItemsFilter,
-		ExcludedItems:     req.ExcludedItems,
-		MaxASF:            req.MaxASF,
-		MinMaxDex:         req.MinMaxDex,
-		RequireCentered:   req.RequireCentered,
-		IncludeInline:     req.EnableInlineAugments,
+		PreEquippedNames:     preEqNames,
+		OwnedNames:           ownedItemsFilter,
+		BypassRareOwnedNames: req.OwnedNames,
+		ExcludedItems:        req.ExcludedItems,
+		ExcludeRareItems:     req.ExcludeRareItems,
+		MaxASF:               req.MaxASF,
+		MinMaxDex:            req.MinMaxDex,
+		RequireCentered:      req.RequireCentered,
+		IncludeInline:        req.EnableInlineAugments,
 	})
 	if err != nil {
 		return rules.EvalResult{}, SolveReport{Failed: true, Reason: err.Error()}, err
@@ -337,13 +393,17 @@ func RunOptimization(db *sql.DB, req SolveRequest) (rules.EvalResult, SolveRepor
 	preFilledAugNames := flattenAllPreFilledAugNames(req.PreFilledAugments)
 	maxLvlPtr := &maxML
 	augments, err := rules.ParseAugmentsForSolve(db, rules.SolveAugmentsRequest{
-		MaxML:          maxML,
-		MinML:          req.MinLevel,
-		Priorities:     priorityNames,
-		PreFilledNames: preFilledAugNames,
-		OwnedNames:     ownedItemsFilter,
-		MaxLevel:       maxLvlPtr,
-		IncludeSetAugs: req.EnableSetAugments,
+		MaxML:                 maxML,
+		MinML:                 req.MinLevel,
+		Priorities:            priorityNames,
+		PrioritySubSelections: subSel,
+		PreFilledNames:        preFilledAugNames,
+		OwnedNames:            ownedItemsFilter,
+		BypassRareOwnedNames:  req.OwnedNames,
+		ExcludeRareAugments:   ResolveExcludeRareAugments(req.ExcludeRareItems, req.RareAugmentPolicy),
+		ExcludeRaidAugments:   ResolveExcludeRaidAugments(req.RaidItemLimit, req.RaidAugmentPolicy),
+		MaxLevel:              maxLvlPtr,
+		IncludeSetAugs:        req.EnableSetAugments,
 	})
 	if err != nil {
 		return rules.EvalResult{}, SolveReport{Failed: true, Reason: err.Error()}, err
@@ -361,9 +421,13 @@ func RunOptimization(db *sql.DB, req SolveRequest) (rules.EvalResult, SolveRepor
 			}
 		}
 	}
-	filigrees, filSets, err := rules.ParseFiligreesForSolve(db, priorityNames, wantedFils, includeRare)
-	if err != nil {
-		return rules.EvalResult{}, SolveReport{Failed: true, Reason: err.Error()}, err
+	var filigrees []rules.FiligreeRecord
+	var filSets map[string]map[int][]rules.Buff
+	if maxML >= 20 {
+		filigrees, filSets, err = rules.ParseFiligreesForSolve(db, priorityNames, wantedFils, includeRare)
+		if err != nil {
+			return rules.EvalResult{}, SolveReport{Failed: true, Reason: err.Error()}, err
+		}
 	}
 	topSets, err := rules.ParseTopLevelSets(db, priorityNames)
 	if err != nil {
@@ -392,8 +456,11 @@ func RunOptimization(db *sql.DB, req SolveRequest) (rules.EvalResult, SolveRepor
 		Filigrees:              filigrees,
 		Entries:                entries,
 		ArtSlots:               req.MinorArtifactFiligreeSlots,
+		WeaponSlots:            req.WeaponFiligreeSlots,
 		RequiredSlots:          reqSlots,
 		RaidItemLimit:          req.RaidItemLimit,
+		RareItemLimit:          req.RareItemLimit,
+		RaidAugmentPolicy:      req.RaidAugmentPolicy,
 		PreEquipped:            req.PreEquipped,
 		PreFilledAugments:      req.PreFilledAugments,
 		PreFilledFiligrees:     req.PreFilledFiligrees,
@@ -411,6 +478,9 @@ func RunOptimization(db *sql.DB, req SolveRequest) (rules.EvalResult, SolveRepor
 		OwnedPreferenceMode:    req.OwnedPreferenceMode,
 		UnownedItemPenalty:     req.UnownedItemPenalty,
 		RaidItemPenalty:        req.RaidItemPenalty,
+		BonusEquivalenceRules:  req.BonusEquivalenceRules,
+		TierSlacks:             req.TierSlacks,
+		ReservedAugmentSlots:   req.ReservedAugmentSlots,
 	})
 	if err != nil {
 		return rules.EvalResult{}, SolveReport{Failed: true, Reason: err.Error()}, err

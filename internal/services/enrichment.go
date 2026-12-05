@@ -70,6 +70,8 @@ func EnrichItem(xmlItem models.XMLItem) models.Item {
 		MinLevel:      xmlItem.MinLevel,
 		DropLocations: xmlItem.DropLocations,
 		IsRaid:        xmlItem.IsRaid,
+		IsRare:        xmlItem.IsRare,
+		RareSource:    xmlItem.RareSource,
 	}
 
 	for _, slot := range xmlItem.EquipmentSlot.Slots {

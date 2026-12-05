@@ -27,11 +27,12 @@ func WeaponFamilyKey(item rules.SolveItem) *string {
 }
 
 type altCandidate struct {
-	item    rules.SolveItem
-	augs    []*rules.AugmentRecord
-	scores  map[int]float64
-	z       map[string]float64
-	penalty float64
+	item              rules.SolveItem
+	augs              []*rules.AugmentRecord
+	scores            map[int]float64
+	z                 map[string]float64
+	penalty           float64
+	relocatedAugments map[string][]rules.AugmentAssignment
 }
 
 // FindSlotAlternativesRequest is the Go equivalent of AlternativesPayload.
@@ -49,12 +50,15 @@ type AlternativeItemOut struct {
 	Slot           string                   `json:"slot"`
 	ML             int                      `json:"ml"`
 	IsRaid         bool                     `json:"isRaid"`
+	IsRare         bool                     `json:"isRare,omitempty"`
+	RareSource     string                   `json:"rareSource,omitempty"`
 	IsMinor        bool                     `json:"isMinor"`
 	TierScores     map[string]float64       `json:"tierScores"`
 	ObjectiveScore float64                  `json:"objectiveScore"`
 	StatDeltas     map[string]float64       `json:"statDeltas"`
-	Augments       []rules.AugmentAssignment `json:"augments"`
-	Filigrees      map[string][]string      `json:"filigrees"`
+	Augments          []rules.AugmentAssignment            `json:"augments"`
+	RelocatedAugments map[string][]rules.AugmentAssignment `json:"relocatedAugments,omitempty"`
+	Filigrees         map[string][]string                  `json:"filigrees"`
 }
 
 // AlternativesResultOut is what FindSlotAlternatives hands back.
@@ -183,8 +187,22 @@ func collectAltContributions(
 	return contrib
 }
 
-func resolveAltTotals(contrib map[StatBTKey][]contribEntry, excludeFiligrees bool) map[string]float64 {
-	totals := make(map[string]float64)
+func resolveAltTotals(
+	contrib map[StatBTKey][]contribEntry,
+	excludeFiligrees bool,
+	equivRules []rules.BonusEquivalenceRule,
+) (map[string]float64, map[string]float64) {
+	equivByKey := make(map[StatBTKey][]rules.BonusEquivalenceRule)
+	for _, r := range equivRules {
+		stL := strings.ToLower(strings.TrimSpace(r.Stat))
+		btC := rules.NormBonus(r.BonusType)
+		if stL != "" && btC != "" && r.MaxVal > r.MinVal {
+			ek := StatBTKey{Stat: stL, BonusType: btC}
+			equivByKey[ek] = append(equivByKey[ek], r)
+		}
+	}
+	rawTotals := make(map[string]float64)
+	effTotals := make(map[string]float64)
 	for k, entries := range contrib {
 		var vals []float64
 		for _, e := range entries {
@@ -196,12 +214,12 @@ func resolveAltTotals(contrib map[StatBTKey][]contribEntry, excludeFiligrees boo
 		if len(vals) == 0 {
 			continue
 		}
+		var rawContrib, effContrib float64
 		if rules.IsStacking(k.BonusType) {
-			s := 0.0
 			for _, v := range vals {
-				s += v
+				rawContrib += v
 			}
-			totals[k.Stat] += s
+			effContrib = rawContrib
 		} else {
 			mx := vals[0]
 			for _, v := range vals[1:] {
@@ -209,19 +227,40 @@ func resolveAltTotals(contrib map[StatBTKey][]contribEntry, excludeFiligrees boo
 					mx = v
 				}
 			}
-			totals[k.Stat] += mx
+			rawContrib = mx
+			effContrib = mx
+			if rList := equivByKey[StatBTKey{Stat: strings.ToLower(k.Stat), BonusType: k.BonusType}]; len(rList) > 0 {
+				for _, r := range rList {
+					if mx >= r.MinVal-1e-9 && mx <= r.MaxVal+1e-9 && r.MaxVal > effContrib {
+						effContrib = r.MaxVal
+					}
+				}
+			}
 		}
+		rawTotals[k.Stat] += rawContrib
+		effTotals[k.Stat] += effContrib
 	}
-	return totals
+	return rawTotals, effTotals
 }
 
 func computeTierVector(
 	contrib map[StatBTKey][]contribEntry,
 	weights map[int]map[string]float64,
 	ubAll, ubNofil map[string]float64,
+	entries []rules.PriorityEntry,
+	equivRules []rules.BonusEquivalenceRule,
 ) (map[int]float64, map[string]float64) {
-	zAll := resolveAltTotals(contrib, false)
-	zNofil := resolveAltTotals(contrib, true)
+	zAll, zAllEff := resolveAltTotals(contrib, false, equivRules)
+	_, zNofilEff := resolveAltTotals(contrib, true, equivRules)
+
+	entryByStat := make(map[string]rules.PriorityEntry, len(entries))
+	perPointTiers := make(map[int]bool)
+	for _, e := range entries {
+		entryByStat[e.Stat] = e
+		if e.WeightUnit == "per_point" {
+			perPointTiers[e.Tier] = true
+		}
+	}
 
 	scores := make(map[int]float64, len(weights))
 	for tier, tierWeights := range weights {
@@ -230,24 +269,41 @@ func computeTierVector(
 		for stat, w := range tierWeights {
 			var total, ub float64
 			if tier == 1 {
-				total = zAll[stat]
+				total = zAllEff[stat]
 				ub = ubAll[stat]
 				if ub < UBFloor {
 					ub = UBFloor
 				}
 			} else {
-				total = zNofil[stat]
+				total = zNofilEff[stat]
 				ub = ubNofil[stat]
 				if ub < UBFloor {
 					ub = UBFloor
 				}
 			}
-			n := 0.0
-			if ub > 0 {
-				n = math.Min(1.0, total/ub)
+			e := entryByStat[stat]
+			if e.Cap != nil && total > *e.Cap {
+				total = *e.Cap
 			}
-			magnitude += w * n
-			if tier == 4 {
+			if e.Parity == "even" {
+				baseScore := 0.0
+				if e.BaseScore != nil {
+					baseScore = float64(*e.BaseScore)
+				}
+				basePairs := math.Floor(baseScore / 2.0)
+				total = 2.0*math.Floor((baseScore+total)/2.0) - 2.0*basePairs
+				ub = 2.0*math.Floor((baseScore+ub)/2.0) - 2.0*basePairs
+			}
+			if perPointTiers[tier] {
+				magnitude += w * total
+			} else {
+				n := 0.0
+				if ub > 0 {
+					n = math.Min(1.0, total/ub)
+				}
+				magnitude += w * n
+			}
+			if tier == 4 && !perPointTiers[tier] {
 				theta, isWpn := WeaponTier4Baselines[strings.ToLower(stat)]
 				displayTotal := zAll[stat]
 				if isWpn {
@@ -261,7 +317,7 @@ func computeTierVector(
 				}
 			}
 		}
-		if tier == 4 {
+		if tier == 4 && !perPointTiers[tier] {
 			wSum := 0.0
 			for _, w := range tierWeights {
 				wSum += w
@@ -681,7 +737,7 @@ func FindSlotAlternatives(db *sql.DB, req FindSlotAlternativesRequest) (Alternat
 			}
 		}
 		contrib := collectAltContributions(eq, allAugs, filWeapon, filArtifact, sets, req.BaselineBonuses)
-		scores, zAll := computeTierVector(contrib, weights, ubAll, ubNofil)
+		scores, zAll := computeTierVector(contrib, weights, ubAll, ubNofil, entries, req.BonusEquivalenceRules)
 		return scores, zAll, contrib
 	}
 
@@ -775,6 +831,127 @@ func FindSlotAlternatives(db *sql.DB, req FindSlotAlternativesRequest) (Alternat
 			cand.penalty = altCandidatePenalty(&cand.item, improved, contrib)
 		}
 	}
+
+	// Cross-slot pooled augment re-packing for top candidates so swapping an item
+	// that drops/changes augment colors can relocate unlocked augments onto other slots.
+	allowRepack := req.EnableCrossSlotAugRepack == nil || *req.EnableCrossSlotAugRepack
+	if allowRepack && len(fixed) > 0 {
+		repackN := 6
+		if len(candidates) < repackN {
+			repackN = len(candidates)
+		}
+		sortCandidates(candidates)
+		for i := 0; i < repackN; i++ {
+			cand := &candidates[i]
+			pinnedItems := make([]rules.SolveItem, 0, len(fixed)+1)
+			pinnedEq := make(map[string]string, len(fixed)+1)
+			var pinnedSlots []string
+			for _, fx := range fixed {
+				itCopy := fx.item
+				itCopy.Slots = []string{fx.slot}
+				pinnedItems = append(pinnedItems, itCopy)
+				pinnedEq[fx.slot] = itCopy.Name
+				pinnedSlots = append(pinnedSlots, fx.slot)
+			}
+			candCopy := cand.item
+			candCopy.Slots = []string{req.TargetSlot}
+			pinnedItems = append(pinnedItems, candCopy)
+			pinnedEq[req.TargetSlot] = candCopy.Name
+			pinnedSlots = append(pinnedSlots, req.TargetSlot)
+
+			mRepack, err := BuildModel(CreateModelOptions{
+				Items:                  pinnedItems,
+				Sets:                   sets,
+				Augments:               augments,
+				Filigrees:              filigrees,
+				Entries:                entries,
+				ArtSlots:               req.MinorArtifactFiligreeSlots,
+				WeaponSlots:            req.WeaponFiligreeSlots,
+				RequiredSlots:          pinnedSlots,
+				PreEquipped:            pinnedEq,
+				PreFilledFiligrees:     req.PreFilledFiligrees,
+				GearPreference:         req.GearPreference,
+				BaselineBonuses:        req.BaselineBonuses,
+				EnableSetAugments:      req.EnableSetAugments,
+				EnableInlineAugments:   false,
+				PreventAugmentMLBump:   req.PreventAugmentMLBump,
+				BonusEquivalenceRules:  req.BonusEquivalenceRules,
+				TierSlacks:             req.TierSlacks,
+				ReservedAugmentSlots:   req.ReservedAugmentSlots,
+			})
+			if err != nil {
+				continue
+			}
+			outcome, err := SolveTiered(mRepack, 1.5)
+			if err != nil || outcome.Report.Failed {
+				continue
+			}
+			ev := BuildEvalResult(mRepack, outcome.Sol, outcome.Report)
+
+			// Compare score against current cand.scores
+			repackEq := make([]struct {
+				slot string
+				item rules.SolveItem
+			}, 0, len(fixed)+1)
+			for _, fx := range fixed {
+				repackEq = append(repackEq, fx)
+			}
+			repackEq = append(repackEq, struct {
+				slot string
+				item rules.SolveItem
+			}{slot: req.TargetSlot, item: cand.item})
+			var repackAllAugs []*rules.AugmentRecord
+			var targetAugs []*rules.AugmentRecord
+			reloc := make(map[string][]rules.AugmentAssignment)
+
+			for s, det := range ev.Slots {
+				var slotAssign []rules.AugmentAssignment
+				for _, sa := range det.Augments {
+					if aRec, ok := augByName[sa.Name]; ok {
+						aCopy := aRec
+						repackAllAugs = append(repackAllAugs, &aCopy)
+						if s == req.TargetSlot {
+							targetAugs = append(targetAugs, &aCopy)
+						}
+					}
+					slotAssign = append(slotAssign, rules.AugmentAssignment{Color: sa.Color, Name: sa.Name})
+				}
+				if s != req.TargetSlot && len(slotAssign) > 0 {
+					// Record if different from previous PreFilledAugments[s]
+					prevPairs := flattenPreFilledPairs(req.PreFilledAugments[s])
+					if len(prevPairs) != len(slotAssign) {
+						reloc[s] = slotAssign
+					} else {
+						prevSet := make(map[string]int, len(prevPairs))
+						for _, p := range prevPairs {
+							prevSet[p[1]]++
+						}
+						for _, sa := range slotAssign {
+							prevSet[sa.Name]--
+						}
+						for _, cnt := range prevSet {
+							if cnt != 0 {
+								reloc[s] = slotAssign
+								break
+							}
+						}
+					}
+				}
+			}
+			repackContrib := collectAltContributions(repackEq, repackAllAugs, filWeapon, filArtifact, sets, req.BaselineBonuses)
+			repackScores, repackZ := computeTierVector(repackContrib, weights, ubAll, ubNofil, entries, req.BonusEquivalenceRules)
+			if collapsedScore(repackScores) > collapsedScore(cand.scores)+1e-9 {
+				cand.scores = repackScores
+				cand.z = repackZ
+				cand.augs = targetAugs
+				cand.penalty = altCandidatePenalty(&cand.item, targetAugs, repackContrib)
+				if len(reloc) > 0 {
+					cand.relocatedAugments = reloc
+				}
+			}
+		}
+	}
+
 	sortCandidates(candidates)
 
 	// Diversity filter
@@ -842,16 +1019,19 @@ func FindSlotAlternatives(db *sql.DB, req FindSlotAlternativesRequest) (Alternat
 		}
 
 		out = append(out, AlternativeItemOut{
-			Rank:           rank,
-			ItemName:       cand.item.Name,
-			Slot:           req.TargetSlot,
-			ML:             cand.item.ML,
-			IsRaid:         cand.item.IsRaid,
-			IsMinor:        cand.item.Minor,
-			TierScores:     tierScoresMap,
-			ObjectiveScore: collapsedScore(cand.scores),
-			StatDeltas:     statDeltasMap,
-			Augments:       augAssignments,
+			Rank:              rank,
+			ItemName:          cand.item.Name,
+			Slot:              req.TargetSlot,
+			ML:                cand.item.ML,
+			IsRaid:            cand.item.IsRaid,
+			IsRare:            cand.item.IsRare,
+			RareSource:        cand.item.RareSource,
+			IsMinor:           cand.item.Minor,
+			TierScores:        tierScoresMap,
+			ObjectiveScore:    collapsedScore(cand.scores),
+			StatDeltas:        statDeltasMap,
+			Augments:          augAssignments,
+			RelocatedAugments: cand.relocatedAugments,
 			Filigrees: map[string][]string{
 				"weapon":   filWNames,
 				"artifact": filANames,

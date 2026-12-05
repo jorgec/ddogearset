@@ -31,6 +31,7 @@ import re
 import xml.etree.ElementTree as ET
 
 from .constants import (
+    FIXED_NAMED_BUFF_EFFECTS,
     PROC_AUGMENT_ALIASES,
     PROC_BONUS_TYPE,
     PROC_ZERO_EFFECT_AUGMENT_NAMES,
@@ -289,7 +290,7 @@ def _item_slots_from_node(item_node):
 
 
 def _item_provenance(item_node, name, quests_lookup, raid_names,
-                     raid_all_drop_locations, raid_memo):
+                     raid_all_drop_locations, raid_memo, force_raid_names=None):
     """(drop_location, pack, is_raid). Needed by BOTH the pack-exclusion
     candidacy check and the emitted item, so it is computed once and shared."""
     drop_location = item_node.findtext('DropLocation') or ""
@@ -307,7 +308,8 @@ def _item_provenance(item_node, name, quests_lookup, raid_names,
         # direct-match-only check; a direct match is still the common case and
         # resolves immediately inside _resolve_is_raid.
         item_is_raid = _resolve_is_raid(
-            name, drop_location, raid_names, raid_all_drop_locations, raid_memo)
+            name, drop_location, raid_names, raid_all_drop_locations, raid_memo,
+            force_raid_names=force_raid_names)
     elif "raid" in drop_location.lower():
         # No Quests.xml-derived raid list available at all (e.g. a caller that
         # doesn't pass quests_lookup) — fall back to the old crude substring
@@ -381,6 +383,22 @@ def _item_buffs_from_node(item_node, priorities, wanted_weapon_stats,
                             buffs.append(entry2 + ((v2_type, v2_item),) if with_raw else entry2)
                 except ValueError:
                     pass
+
+        if not b_val and b_type:
+            fixed_defs = FIXED_NAMED_BUFF_EFFECTS.get(b_type.strip().lower())
+            if fixed_defs:
+                for f_type, f_item, f_bonus, f_val in fixed_defs:
+                    canon_f_bonus = _canonical_bonus_type(f_bonus)
+                    if keep_unmatched:
+                        stat = normalize_stat_name(f_type, f_item, b_desc, priorities, bonus_type=canon_f_bonus) or _raw_stat_name(f_type, f_item)
+                        if stat:
+                            entry = (stat, canon_f_bonus, f_val)
+                            buffs.append(entry + ((f_type, f_item),) if with_raw else entry)
+                    else:
+                        for stat in normalize_all_stat_names(f_type, f_item, b_desc, priorities, bonus_type=canon_f_bonus):
+                            entry = (stat, canon_f_bonus, f_val)
+                            buffs.append(entry + ((f_type, f_item),) if with_raw else entry)
+                continue
 
         if (not b_val or not b_bonus) and not b_bonus and _is_proc_presence_flag_type(b_type):
             # Shape A (docs/PROC_EFFECTS_EXPANSION_SPEC.md) — a whitelisted

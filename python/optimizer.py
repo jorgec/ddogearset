@@ -1159,7 +1159,8 @@ def create_model(items, sets, augments, filigrees, entries, art_slots, required_
                  raid_item_penalty=0.0,
                  swap_config=None,
                  carry_forward_items=None,
-                 prefer_carry_forward=False):
+                 prefer_carry_forward=False,
+                 weapon_slots=None):
     """Build the PuLP model once (INV-5). Sets NO objective — every stage does
     that itself via prob.setObjective()."""
     if pre_equipped is None:
@@ -1948,7 +1949,12 @@ def create_model(items, sets, augments, filigrees, entries, art_slots, required_
             )
 
     if filigrees:
-        prob += pulp.lpSum(fw.values()) <= MAX_WEAPON_FILIGREES
+        max_w_slots = MAX_WEAPON_FILIGREES
+        if weapon_slots is not None:
+            max_w_slots = min(MAX_WEAPON_FILIGREES, max(0, int(weapon_slots)))
+        locked_weapon_count = len((pf_fils or {}).get('weapon') or [])
+        max_w_slots = max(max_w_slots, locked_weapon_count)
+        prob += pulp.lpSum(fw.values()) <= max_w_slots
 
         locked_art_count = len((pf_fils or {}).get('artifact') or [])
         max_fm_slots_expr = []
@@ -3899,7 +3905,8 @@ def run_optimization(items, sets, augments, filigrees, entries, out_file, cap, a
                      max_asf=None, prevent_augment_ml_bump=False,
                      baseline_bonuses=None,
                      carry_forward_items=None,
-                     prefer_carry_forward=False):
+                     prefer_carry_forward=False,
+                     weapon_slots=None):
     required_slots = _derive_required_slots(items)
 
     top_k_n = int(_clamp(int(top_k or 1), 1, TOP_K_MAX))
@@ -3926,7 +3933,8 @@ def run_optimization(items, sets, augments, filigrees, entries, out_file, cap, a
                          unowned_item_penalty=unowned_item_penalty,
                          raid_item_penalty=raid_item_penalty,
                          carry_forward_items=carry_forward_items,
-                         prefer_carry_forward=prefer_carry_forward)
+                         prefer_carry_forward=prefer_carry_forward,
+                         weapon_slots=weapon_slots)
 
     out_file.write(f"\n======================================\n")
     out_file.write(f"       RUNNING FOR MAX LEVEL {cap}\n")
@@ -4130,7 +4138,8 @@ def run_swap_set(items, sets, augments, filigrees, entries, out_file, cap, art_s
                  unowned_item_penalty=0.0, raid_item_penalty=0.0,
                  enable_set_augments=False, enable_inline_augments=False,
                  max_asf=None, prevent_augment_ml_bump=False,
-                 baseline_bonuses=None):
+                 baseline_bonuses=None,
+                 weapon_slots=None):
     """Optimize at most `max_swapped_slots` slots starting from `base_equipped`."""
     required_slots = _derive_required_slots(items)
     base_eq = {
@@ -4226,6 +4235,7 @@ def run_swap_set(items, sets, augments, filigrees, entries, out_file, cap, art_s
         unowned_item_penalty=unowned_item_penalty,
         raid_item_penalty=raid_item_penalty,
         swap_config=swap_config,
+        weapon_slots=weapon_slots,
     )
 
     out_file.write(f"\n======================================\n")
@@ -4270,7 +4280,7 @@ def run_swap_set(items, sets, augments, filigrees, entries, out_file, cap, art_s
     return rank1_eval
 
 
-DEFAULT_LADDER_BREAKPOINTS = (5, 10, 15, 20, 29, 34)
+DEFAULT_LADDER_BREAKPOINTS = (5, 10, 15, 20, 29, 36)
 
 
 def _normalize_ladder_breakpoints(raw_breakpoints):
@@ -4283,7 +4293,7 @@ def _normalize_ladder_breakpoints(raw_breakpoints):
             lvl = int(val)
         except (TypeError, ValueError):
             continue
-        lvl = max(1, min(34, lvl))
+        lvl = max(1, min(36, lvl))
         if lvl not in seen:
             seen.add(lvl)
             cleaned.append(lvl)
@@ -4299,7 +4309,7 @@ def run_leveling_ladder(
     armor_input='', armor_restrictions=None, max_asf=None, min_max_dex=None,
     require_centered=False, w1_list=None, w2_list=None, require_weapon2=False,
     weapon1_eligible_types=None, weapon2_eligible_types=None,
-    allow_gomf=True, art_slot_input='', art_slots=4,
+    allow_gomf=True, art_slot_input='', art_slots=4, weapon_slots=None,
     excluded_packs=None, excluded_items=None,
     owned_item_names=None, owned_preference_mode='all',
     unowned_item_penalty=0.0, raid_item_penalty=0.0, raid_item_limit=None,
@@ -4395,8 +4405,17 @@ def run_leveling_ladder(
                 else:
                     sets_bp[k].update(v)
 
+        if bp < 20:
+            bp_art_slots = 0
+        elif bp < 29:
+            bp_art_slots = min(int(art_slots), 1) if art_slots is not None else 1
+        elif bp < 33:
+            bp_art_slots = min(int(art_slots), 3) if art_slots is not None else 3
+        else:
+            bp_art_slots = art_slots
+
         res = run_optimization(
-            items, sets_bp, augments, filigrees, entries, out_file, bp, art_slots,
+            items, sets_bp, augments, filigrees, entries, out_file, bp, bp_art_slots,
             raid_item_limit, bp_pre_eq, bp_pre_augs, bp_pre_fils,
             "optimize", per_bp_budget,
             weapon1_eligible_types=weapon1_eligible_types,
@@ -4417,6 +4436,7 @@ def run_leveling_ladder(
             baseline_bonuses=baseline_bonuses,
             carry_forward_items=cf_names,
             prefer_carry_forward=prefer_carry_forward,
+            weapon_slots=weapon_slots,
         )
 
         if not res or res.get('success') is False:

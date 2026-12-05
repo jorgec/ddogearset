@@ -9,10 +9,10 @@ export interface LadderPreset {
 }
 
 export const LADDER_PRESETS: LadderPreset[] = [
-    { id: 'full', label: 'Full Life (5 -> 34)', levels: [5, 10, 15, 20, 29, 34] },
+    { id: 'full', label: 'Full Life (5 -> 36)', levels: [5, 10, 15, 20, 29, 36] },
     { id: 'heroic', label: 'Heroic TR (5 / 10 / 15)', levels: [5, 10, 15] },
-    { id: 'epic_cap', label: 'Epic & Cap (20 / 29 / 34)', levels: [20, 29, 34] },
-    { id: 'legendary', label: 'Legendary Push (29 / 34)', levels: [29, 34] },
+    { id: 'epic_cap', label: 'Epic & Cap (20 / 29 / 36)', levels: [20, 29, 36] },
+    { id: 'legendary', label: 'Legendary Push (29 / 36)', levels: [29, 36] },
 ];
 
 export function isDDOBuildPath(path: string | null | undefined): boolean {
@@ -30,7 +30,7 @@ export function parseCustomBreakpoints(raw: string): number[] {
         if (!/^-?\d+$/.test(tok)) continue;
         const parsed = Number.parseInt(tok, 10);
         if (!Number.isFinite(parsed)) continue;
-        const clamped = Math.max(1, Math.min(34, parsed));
+        const clamped = Math.max(1, Math.min(36, parsed));
         if (!seen.has(clamped)) {
             seen.add(clamped);
             out.push(clamped);
@@ -59,7 +59,7 @@ export function applyDDOBuildEntryToConfig(
     };
 
     if (opts.applyProfile) {
-        next.max_level = entry.clampedLevel > 0 ? entry.clampedLevel : 34;
+        next.max_level = entry.clampedLevel > 0 ? entry.clampedLevel : 36;
         next.build_type = entry.inferredBuildType || current.build_type;
         next.weapon_style = entry.inferredWeaponStyle || current.weapon_style;
         next.offhand_style = entry.inferredOffhandStyle || 'None';

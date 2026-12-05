@@ -319,7 +319,7 @@
               >
                 {#each inspection.builds as b, idx}
                   <option value={idx}>
-                    ML {b.clampedLevel}{b.level > 34 ? ` (raw ${b.level})` : ''} · {b.gearsetName}{b.isActiveGear ? ' [Active]' : ''} — {b.classSummary || 'Unknown'} ({b.slotCount} slots)
+                    ML {b.clampedLevel}{b.level > 36 ? ` (raw ${b.level})` : ''} · {b.gearsetName}{b.isActiveGear ? ' [Active]' : ''} — {b.classSummary || 'Unknown'} ({b.slotCount} slots)
                   </option>
                 {/each}
               </select>

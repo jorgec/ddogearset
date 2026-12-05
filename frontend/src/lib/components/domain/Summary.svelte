@@ -265,6 +265,8 @@
       gearSet: variant.gearSet ?? root.gearSet,
       realizedStats: variant.realizedStats ?? root.realizedStats,
       activeSets: variant.activeSets ?? [],
+      equivalentSetMembers: variant.equivalentSetMembers ?? root.equivalentSetMembers,
+      freeAugmentSlots: variant.freeAugmentSlots ?? root.freeAugmentSlots,
       filigrees: variant.filigrees ?? {},
       allEffects: variant.allEffects ?? {},
       otherStats: variant.otherStats ?? {},
@@ -532,6 +534,8 @@
       } catch {}
     }
   }
+
+  let expandedSetAltName: string | null = null;
 
   $: activeSetRows = (() => {
     const byName = new Map<string, number>();
@@ -1117,16 +1121,34 @@
           <ul class="space-y-1">
             {#each activeSetRows as row}
               {@const total = setTierMax[row.name] || row.active}
-              <li class="flex items-start gap-2">
-                <span class="flex gap-[3px] pt-[5px] shrink-0" aria-hidden="true">
-                  {#each Array(total) as _, i}
-                    <span class="pip {i < row.active ? 'pip-lit' : 'pip-dim'}"></span>
-                  {/each}
-                </span>
-                <span class="text-xs text-vellum leading-snug">
-                  {row.name}
-                  <span class="text-steel">({row.active}/{total})</span>
-                </span>
+              {@const equivItems = $resultStore?.equivalentSetMembers?.[row.name] ?? []}
+              <li class="space-y-1">
+                <div class="flex items-start gap-2">
+                  <span class="flex gap-[3px] pt-[5px] shrink-0" aria-hidden="true">
+                    {#each Array(total) as _, i}
+                      <span class="pip {i < row.active ? 'pip-lit' : 'pip-dim'}"></span>
+                    {/each}
+                  </span>
+                  <span class="text-xs text-vellum leading-snug">
+                    {row.name}
+                    <span class="text-steel">({row.active}/{total})</span>
+                    {#if equivItems.length > 0}
+                      <button
+                        type="button"
+                        on:click={() => (expandedSetAltName = expandedSetAltName === row.name ? null : row.name)}
+                        class="ml-1.5 text-[10px] text-gold/80 hover:text-gold underline"
+                        title="Other eligible items that also belong to this set"
+                      >{expandedSetAltName === row.name ? 'hide pieces' : `${equivItems.length} other piece${equivItems.length === 1 ? '' : 's'}`}</button>
+                    {/if}
+                  </span>
+                </div>
+                {#if expandedSetAltName === row.name && equivItems.length > 0}
+                  <ul class="ml-5 pl-2 border-l border-carved text-[10px] text-steel space-y-0.5">
+                    {#each equivItems as altItem}
+                      <li>{altItem}</li>
+                    {/each}
+                  </ul>
+                {/if}
               </li>
             {/each}
           </ul>
@@ -1156,6 +1178,19 @@
               </ul>
             </div>
           {/if}
+        </div>
+      {/if}
+
+      {#if $resultStore?.freeAugmentSlots && Object.keys($resultStore.freeAugmentSlots).length > 0}
+        <div>
+          <h4 class="panel-title text-xs mb-2">Open Augment Sockets</h4>
+          <div class="flex flex-wrap gap-1.5">
+            {#each Object.entries($resultStore.freeAugmentSlots).sort(([a], [b]) => a.localeCompare(b)) as [color, count]}
+              <span class="rounded border border-carved bg-void/60 px-2 py-0.5 text-[11px] text-vellum">
+                {color}: <strong class="text-gold">{count}</strong>
+              </span>
+            {/each}
+          </div>
         </div>
       {/if}
     </div>

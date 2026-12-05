@@ -1549,6 +1549,13 @@
       "kind": "item",
       "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
     },
+    "02dbcd7e-2b9f-5c25-9e57-b59c708057f3": {
+      "aka": [],
+      "canonical": "SpellCriticalDamage\u001fLight",
+      "first_seen": "2026-12-01T00:00:00Z",
+      "kind": "stat",
+      "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
+    },
     "02ddc591-bdc6-54c1-a9c3-3d00936ee307": {
       "aka": [],
       "canonical": "Caustic Forum Post (level 30)",
@@ -4342,6 +4349,13 @@
       "canonical": "Ethereal Hand Axe",
       "first_seen": "2026-08-11T00:00:00Z",
       "kind": "item_family",
+      "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
+    },
+    "08202543-4637-577b-aded-b7d968506109": {
+      "aka": [],
+      "canonical": "Improved Destruction\u001f",
+      "first_seen": "2026-12-01T00:00:00Z",
+      "kind": "stat",
       "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
     },
     "08214c0b-d36a-5111-a051-2075d0ddd3bc": {
@@ -12767,6 +12781,13 @@
       "kind": "item",
       "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
     },
+    "17cf02e3-1929-5253-b40f-cec649b9f1e7": {
+      "aka": [],
+      "canonical": "Shattermantle\u001f",
+      "first_seen": "2026-12-01T00:00:00Z",
+      "kind": "stat",
+      "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
+    },
     "17d08150-3bb4-59c8-900f-c3b1f590284b": {
       "aka": [],
       "canonical": "Sheridan's Wrack",
@@ -13927,6 +13948,13 @@
       "canonical": "+3 Smoldering Khopesh",
       "first_seen": "2026-08-11T00:00:00Z",
       "kind": "item",
+      "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
+    },
+    "19ee1f58-76d8-593f-ba27-49cfa02be4a9": {
+      "aka": [],
+      "canonical": "rupturing echo\u001f",
+      "first_seen": "2026-12-01T00:00:00Z",
+      "kind": "stat",
       "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
     },
     "19f465d0-9993-550d-9387-816a49961539": {
@@ -19862,6 +19890,13 @@
       "canonical": "Solar Gem of Ranged Power (Heroic)\u001fSun",
       "first_seen": "2026-08-11T00:00:00Z",
       "kind": "augment",
+      "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
+    },
+    "250cbec3-bbb0-5810-8323-ec0698687335": {
+      "aka": [],
+      "canonical": "legendary ooze\u001f",
+      "first_seen": "2026-12-01T00:00:00Z",
+      "kind": "stat",
       "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
     },
     "250f5700-70e6-5a16-8f7e-b9c3a3afc97b": {
@@ -35347,6 +35382,13 @@
       "kind": "item_family",
       "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
     },
+    "415a6476-8306-5584-8c15-d7236e38ec3e": {
+      "aka": [],
+      "canonical": "bitter frostbite\u001f",
+      "first_seen": "2026-12-01T00:00:00Z",
+      "kind": "stat",
+      "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
+    },
     "4165e9c6-998d-5c17-beb7-76ad26a75cff": {
       "aka": [],
       "canonical": "Legendary Firemouth's Diving Helmet",
@@ -44593,6 +44635,13 @@
       "kind": "item",
       "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
     },
+    "531d42f9-f3c5-501f-a325-af861c72687e": {
+      "aka": [],
+      "canonical": "Improved Shattermantle\u001f",
+      "first_seen": "2026-12-01T00:00:00Z",
+      "kind": "stat",
+      "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
+    },
     "5327546d-20f3-5f05-8fde-1792d4226564": {
       "aka": [],
       "canonical": "+3 Etched Kama",
@@ -49196,6 +49245,13 @@
       "kind": "item",
       "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
     },
+    "5beb5988-cac5-5e7b-98a6-f288a90bd97f": {
+      "aka": [],
+      "canonical": "grip of venom\u001f",
+      "first_seen": "2026-12-01T00:00:00Z",
+      "kind": "stat",
+      "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
+    },
     "5bf10a40-75cc-5d5d-b3b5-f93c67e40923": {
       "aka": [],
       "canonical": "Dagger of the Oozing Hunger",
@@ -51578,6 +51634,13 @@
       "canonical": "Solar Gem of Strikethrough (Epic)\u001fSun",
       "first_seen": "2026-08-11T00:00:00Z",
       "kind": "augment",
+      "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
+    },
+    "600d548d-cfbb-5bbb-b079-4a8912246ebc": {
+      "aka": [],
+      "canonical": "lightning lash\u001f",
+      "first_seen": "2026-12-01T00:00:00Z",
+      "kind": "stat",
       "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
     },
     "600f7206-3d64-5cb7-b764-8fc18774f57c": {
@@ -57360,6 +57423,13 @@
       "kind": "item",
       "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
     },
+    "6a89bbde-051d-5279-bea5-2c93d158871b": {
+      "aka": [],
+      "canonical": "Fetters of Unreality\u001f",
+      "first_seen": "2026-12-01T00:00:00Z",
+      "kind": "stat",
+      "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
+    },
     "6a8ce016-dc57-5d0b-bcbc-8bdde475b10d": {
       "aka": [],
       "canonical": "Epic Brigand's Cutlass (level 20)",
@@ -62143,6 +62213,13 @@
       "kind": "item",
       "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
     },
+    "73ac3c9a-36cd-576a-83c8-0959f0fa8bb5": {
+      "aka": [],
+      "canonical": "RelentlessFury\u001f",
+      "first_seen": "2026-12-02T00:00:00Z",
+      "kind": "stat",
+      "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
+    },
     "73ac7f82-9f58-5429-a5cf-089c74503f18": {
       "aka": [],
       "canonical": "Crystalline Wristlet",
@@ -65573,6 +65650,13 @@
       "canonical": "Archivist's Goggles",
       "first_seen": "2026-08-11T00:00:00Z",
       "kind": "item",
+      "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
+    },
+    "79f2d605-d1f1-593f-b6e6-d0d269ac4a1e": {
+      "aka": [],
+      "canonical": "Destruction\u001f",
+      "first_seen": "2026-12-01T00:00:00Z",
+      "kind": "stat",
       "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
     },
     "79f65ede-b4ef-5231-a137-235ab0687fd4": {
@@ -70179,6 +70263,13 @@
       "kind": "item_family",
       "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
     },
+    "8259b34f-3a22-5705-9807-62871b68f8b9": {
+      "aka": [],
+      "canonical": "destruction\u001f",
+      "first_seen": "2026-12-01T00:00:00Z",
+      "kind": "stat",
+      "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
+    },
     "8263e21c-3f02-573e-bad2-61c6256c8faa": {
       "aka": [],
       "canonical": "Eyes of the Eternal Flame",
@@ -74014,6 +74105,13 @@
       "canonical": "Icy Forum Post (level 20)",
       "first_seen": "2026-08-11T00:00:00Z",
       "kind": "item_family",
+      "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
+    },
+    "89ae89be-22cc-59d3-b895-46a9b1fd0884": {
+      "aka": [],
+      "canonical": "legendary salt\u001f",
+      "first_seen": "2026-12-01T00:00:00Z",
+      "kind": "stat",
       "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
     },
     "89af3dc9-8b1c-5f00-acf5-4264b650ef6c": {
@@ -99254,6 +99352,13 @@
       "kind": "item_family",
       "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
     },
+    "b8a17c9b-1f5e-51d1-b7f7-e6fe4a9277a9": {
+      "aka": [],
+      "canonical": "lingering acidic burn\u001f",
+      "first_seen": "2026-12-01T00:00:00Z",
+      "kind": "stat",
+      "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
+    },
     "b8a65d43-5da8-5dea-8003-c506dd80a194": {
       "aka": [],
       "canonical": "First Light (level 15)",
@@ -105697,6 +105802,13 @@
       "kind": "item_family",
       "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
     },
+    "c4163347-89e4-5fa8-8610-5279f5fd6ccf": {
+      "aka": [],
+      "canonical": "dripping with magma\u001f",
+      "first_seen": "2026-12-01T00:00:00Z",
+      "kind": "stat",
+      "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
+    },
     "c417d090-06b9-5074-8e76-c19d5bd41276": {
       "aka": [],
       "canonical": "Epic Headman's Hood",
@@ -108767,6 +108879,13 @@
       "aka": [],
       "canonical": "MetamagicCostQuicken\u001f",
       "first_seen": "2026-08-11T00:00:00Z",
+      "kind": "stat",
+      "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
+    },
+    "c967f748-1ef3-5161-9adf-b2cf891cc0d7": {
+      "aka": [],
+      "canonical": "Cold Vulnerability\u001f",
+      "first_seen": "2026-12-01T00:00:00Z",
       "kind": "stat",
       "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
     },
@@ -115626,6 +115745,13 @@
       "canonical": "Wraps of Endless Light (level 8)",
       "first_seen": "2026-08-11T00:00:00Z",
       "kind": "item_family",
+      "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
+    },
+    "d6300784-baf5-5f52-a51b-a0d4b5c13776": {
+      "aka": [],
+      "canonical": "Flamebitten\u001f",
+      "first_seen": "2026-12-01T00:00:00Z",
+      "kind": "stat",
       "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
     },
     "d632fe22-b817-5532-bc5e-33357410e56d": {
@@ -127228,6 +127354,13 @@
       "kind": "set_tier",
       "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
     },
+    "ec58592b-0769-5c1f-85c7-4b696314b0c8": {
+      "aka": [],
+      "canonical": "rippling energy\u001f",
+      "first_seen": "2026-12-01T00:00:00Z",
+      "kind": "stat",
+      "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
+    },
     "ec597f19-bcc3-50ec-8f0d-156be1ed0716": {
       "aka": [],
       "canonical": "Feywild Dreamer\u001f3",
@@ -130002,6 +130135,13 @@
       "kind": "item",
       "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
     },
+    "f1238ed8-2b3c-597f-9e8e-87405870d013": {
+      "aka": [],
+      "canonical": "Enhanced Bloodrage\u001f",
+      "first_seen": "2026-12-02T00:00:00Z",
+      "kind": "stat",
+      "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
+    },
     "f123b6ce-2db9-56d6-8790-cada70f1bdff": {
       "aka": [],
       "canonical": "Broken Oar (level 8)",
@@ -132298,6 +132438,13 @@
       "canonical": "Animus",
       "first_seen": "2026-08-11T00:00:00Z",
       "kind": "item",
+      "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
+    },
+    "f5975c01-057e-51b1-b563-feed90e78068": {
+      "aka": [],
+      "canonical": "vulnerability\u001f",
+      "first_seen": "2026-12-01T00:00:00Z",
+      "kind": "stat",
       "last_seen_commit": "dfd96c44a44167655e46c278db1b7d3ed76b281b"
     },
     "f5975d6b-be91-5b41-ae4d-c7472e0ddc84": {

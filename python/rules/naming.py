@@ -135,7 +135,7 @@ ELEMENT_SPELL_TERMS = {
         'power': ['combustion', 'fire spellpower', 'power of the firestorm', 'powerofthefirestorm',
                   'power of the flames of darkness', 'power of the flames of purity'],
         'lore': ['firelore', 'fire lore', 'firestorm lore', 'purifying flame lore'],
-        'crit_dmg': ['fireintensity'],
+        'crit_dmg': ['fireintensity', 'fire intensity'],
     },
     'electric': {
         'power': ['magnetism', 'electric spellpower', 'electric spell power', 'powerofthefrozenstorm', 'power of the firestorm',
@@ -150,8 +150,10 @@ ELEMENT_SPELL_TERMS = {
         'crit_dmg': ['acid intensity'],
     },
     'poison': {
-        'power': ['poison spellpower', 'poisonspellpower', 'poweroftheblight'],
-        'lore': ['poisonlore', 'poison lore', 'blightedlore'],
+        'power': ['poison spellpower', 'poisonspellpower', 'poweroftheblight', 'power of the blight',
+                  'power of the moonlit haunt', 'powerofthemoonlithaunt'],
+        'lore': ['poisonlore', 'poison lore', 'blightedlore', 'blighted lore',
+                 'moonlit haunt lore', 'moonlithauntlore'],
         'crit_dmg': ['poison spellcriticaldamage'],
     },
     'sonic': {
@@ -166,8 +168,11 @@ ELEMENT_SPELL_TERMS = {
     },
     'negative': {
         'power': ['nullification', 'negative spellpower', 'negative spell power', 'powerofthefrozendepths',
-                  'power of the flames of darkness', 'powerofthedarkrestoration', 'power of the moonlit haunt'],
-        'lore': ['voidlore', 'void lore', 'voidlorenumeral', 'nullificationlore', 'darkrestorationlore', 'moonlit haunt lore'],
+                  'power of the flames of darkness', 'powerofthedarkrestoration',
+                  'power of the moonlit haunt', 'powerofthemoonlithaunt',
+                  'poweroftheblight', 'power of the blight'],
+        'lore': ['voidlore', 'void lore', 'voidlorenumeral', 'nullificationlore', 'darkrestorationlore',
+                 'moonlit haunt lore', 'moonlithauntlore', 'blightedlore', 'blighted lore'],
         'crit_dmg': ['voidintensity'],
     },
     'light': {
@@ -204,18 +209,24 @@ ELEMENT_SPELL_TERMS = {
         'crit_dmg': ['rust spellcriticaldamage', 'repairintensity'],
     },
     'force': {
-        'power': ['impulse', 'force spellpower', 'force spell power'],
-        'lore': ['kineticlore', 'kinetic lore', 'forcelore'],
+        'power': ['impulse', 'force spellpower', 'force spell power',
+                  'power of the moonlit haunt', 'powerofthemoonlithaunt'],
+        'lore': ['kineticlore', 'kinetic lore', 'forcelore',
+                 'moonlit haunt lore', 'moonlithauntlore'],
         'crit_dmg': ['kineticintensity'],
     },
     'impulse': {
-        'power': ['impulse', 'force spellpower', 'force spell power'],
-        'lore': ['kineticlore', 'kinetic lore', 'forcelore'],
+        'power': ['impulse', 'force spellpower', 'force spell power',
+                  'power of the moonlit haunt', 'powerofthemoonlithaunt'],
+        'lore': ['kineticlore', 'kinetic lore', 'forcelore',
+                 'moonlit haunt lore', 'moonlithauntlore'],
         'crit_dmg': ['kineticintensity'],
     },
     'physical': {
-        'power': ['physical spellpower', 'impulse'],
-        'lore': ['physical spelllore', 'kineticlore'],
+        'power': ['physical spellpower', 'impulse',
+                  'power of the moonlit haunt', 'powerofthemoonlithaunt'],
+        'lore': ['physical spelllore', 'kineticlore',
+                 'moonlit haunt lore', 'moonlithauntlore'],
         'crit_dmg': ['physical spellcriticaldamage', 'kineticintensity'],
     },
     'good': {
@@ -224,8 +235,8 @@ ELEMENT_SPELL_TERMS = {
         'crit_dmg': ['good spellcriticaldamage'],
     },
     'evil': {
-        'power': ['evil spellpower'],
-        'lore': ['evil spelllore'],
+        'power': ['evil spellpower', 'poweroftheblight', 'power of the blight'],
+        'lore': ['evil spelllore', 'blightedlore', 'blighted lore'],
         'crit_dmg': ['evil spellcriticaldamage'],
     },
     'lawful': {
@@ -297,6 +308,21 @@ def match_terms(p_clean):
         direct.extend(['combatmastery', 'combat mastery', 'all tacticaldc'])
     elif p_clean == 'sneak attack attack':
         direct.extend(['sneakattackattack', 'deception', 'sneak attack'])
+    elif p_clean == 'sneak attack damage':
+        direct.extend(['sneakattackdamage', 'sneak attack damage'])
+    elif p_clean == 'sneak attack dice':
+        direct.extend(['sneakattackdice', 'sneak attack dice'])
+    elif p_clean == 'deception':
+        direct.extend(['deception', 'improved deception', 'sneakattackdamage'])
+    elif p_clean in ('imbue dice', 'bonus imbue dice'):
+        direct.extend(['imbuedice', 'imbue dice', 'bonus imbue dice'])
+    elif p_clean in ('helpless damage', 'damage vs helpless'):
+        direct.extend(['helplessdamage', 'helpless damage', 'damage vs helpless'])
+
+    if p_clean.endswith(' absorption'):
+        ele = p_clean[:-len(' absorption')].strip()
+        if ele:
+            direct.extend([f'{ele} energyabsorbance', f'{ele}energyabsorbance', f'{ele} absorption'])
 
     if 'spell power' in p_clean or 'spellpower' in p_clean:
         direct.append(p_clean.replace('spell power', 'spellpower'))
@@ -375,7 +401,8 @@ def normalize_all_stat_names(typ, item, desc, priorities, bonus_type=None):
     is_dodge_cap = 'dodgecap' in typ
     is_dodge_bypass = 'dodgebypass' in typ
     is_neg_amp = 'negativehealingamplification' in typ or 'negativeamplification' in typ
-    is_hp_pct = 'hitpointspercent' in typ
+    is_hp_pct = 'hitpointspercent' in typ or typ == 'legendary conditioning'
+    is_all_abilities_buff = (typ == 'profane well rounded' or (typ == 'abilitybonus' and item == 'all'))
     is_universal_spell_lore = (typ == 'spelllore' and item in ('', 'iii', 'vi'))
 
     combined = f"{item} {typ} {desc}".lower()
@@ -443,6 +470,20 @@ def normalize_all_stat_names(typ, item, desc, priorities, bonus_type=None):
             continue
 
         if p_clean in ('all saves', 'saves') and typ == 'resistance' and not item:
+            direct_matches.append(p_base)
+            continue
+
+        if is_all_abilities_buff and p_clean in (
+            'strength', 'dexterity', 'constitution', 'intelligence', 'wisdom', 'charisma',
+            'all abilities', 'ability scores',
+        ):
+            direct_matches.append(p_base)
+            continue
+
+        if typ == 'legendary conditioning' and p_clean in (
+            'hit points %', 'hp %', 'hit points percent', 'hp percent',
+            'hitpointspercent', 'hitpoints percent',
+        ):
             direct_matches.append(p_base)
             continue
 

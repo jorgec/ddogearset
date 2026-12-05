@@ -17,10 +17,11 @@ describe('Phase P3-2 ecosystem helpers', () => {
   });
 
   it('parses, clamps, deduplicates, sorts, and caps ladder breakpoints', () => {
-    expect(parseCustomBreakpoints('34, 5, 15, 5, 99, 0, abc, 10, 20, 29, 32')).toEqual([
+    expect(parseCustomBreakpoints('36, 5, 15, 5, 99, 0, abc, 10, 20, 29, 32')).toEqual([
       1, 5, 10, 15, 20, 29,
     ]);
-    expect(parseCustomBreakpoints('29; 15 34')).toEqual([15, 29, 34]);
+    expect(parseCustomBreakpoints('29; 15 36')).toEqual([15, 29, 36]);
+    expect(parseCustomBreakpoints('99')).toEqual([36]);
     expect(parseCustomBreakpoints('')).toEqual([]);
   });
 

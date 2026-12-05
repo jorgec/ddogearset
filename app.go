@@ -68,7 +68,7 @@ var packMappingsJSON []byte
 // anywhere in this codebase) — this MUST be kept in sync by hand with
 // wails.json's "version"/"productVersion" on every version bump. There is no
 // automated check for drift between the two.
-var AppVersion = "0.6.1"
+var AppVersion = "0.7.0"
 
 // GetAppVersion returns the running app's release version (see AppVersion).
 func (a *App) GetAppVersion() string {
@@ -690,13 +690,27 @@ func pruneStaleSolverCaches(parent, keep string) {
 //   - There is deliberately no `order` field. Python derives `order` from array
 //     position; sending one would be ignored.
 type StatPriorityEntry struct {
-	Stat     string `json:"stat"`
-	Tier     int    `json:"tier,omitempty"`      // 1..5; omitted (0) only for legacy payloads
-	Cap      *int   `json:"cap,omitempty"`       // pointer so "no cap" and "cap 0" differ on the wire
-	MinFloor *int   `json:"min_floor,omitempty"` // soft Stage-0 floor target
+	Stat          string   `json:"stat"`
+	Tier          int      `json:"tier,omitempty"` // 1..5; omitted (0) only for legacy payloads
+	Cap           *int     `json:"cap,omitempty"`  // pointer so "no cap" and "cap 0" differ on the wire
+	MinFloor      *int     `json:"min_floor,omitempty"`
+	SubSelections []string `json:"sub_selections,omitempty"`
+	Weight        *float64 `json:"weight,omitempty"`
+	WeightUnit    string   `json:"weight_unit,omitempty"` // "" | "auto" | "per_point"
+	Tolerance     *float64 `json:"tolerance,omitempty"`
+	Parity        string   `json:"parity,omitempty"` // "" | "even"
+	BaseScore     *int     `json:"base_score,omitempty"`
 	// Value is LEGACY ONLY: solver.py migrates it to a tier. New code never
 	// writes it, but it must survive a round trip so old saved gearsets load.
 	Value int `json:"value,omitempty"`
+}
+
+// BonusEquivalenceRule marks [MinVal, MaxVal] on (Stat, BonusType) as equally optimal.
+type BonusEquivalenceRule struct {
+	Stat      string  `json:"stat"`
+	BonusType string  `json:"bonus_type"`
+	MinVal    float64 `json:"min_val"`
+	MaxVal    float64 `json:"max_val"`
 }
 
 // BaselineBonus represents an innate/past-life/reaper/enhancement-tree bonus
@@ -720,6 +734,7 @@ type OptimizationPayload struct {
 	// docs/HARD_REQUIRED_SLOTS_SPEC.md. Ignored for every other build_type;
 	// Ranged/Tank don't have a heuristic defined yet (deliberately deferred).
 	WeaponDamageType string `json:"weapon_damage_type,omitempty"`
+	WeaponType       string `json:"weapon_type,omitempty"`
 	// CasterRestrictWeaponFamilies gates the craftable-family restriction on
 	// caster Weapon1 (all styles) and Weapon2 (Dual Caster only) — see
 	// docs/CASTER_WEAPON_SELECTION_SPEC.md. Deliberately NOT `omitempty`: the
@@ -735,7 +750,9 @@ type OptimizationPayload struct {
 	ArmorRestriction             string              `json:"armor_restriction"`
 	ReservedMinorArtifactSlot    string              `json:"reserved_minor_artifact_slot"`
 	MinorArtifactFiligreeSlots   int                 `json:"minor_artifact_filigree_slots"`
+	WeaponFiligreeSlots          *int                `json:"weapon_filigree_slots,omitempty"`
 	ExcludeGemOfManyFacets       bool                `json:"exclude_gem_of_many_facets"`
+	ExcludeRareItems             bool                `json:"exclude_rare_items"`
 	RunearmUse                   bool                `json:"runearm_use"`
 	ExcludedPacks                []string            `json:"excluded_packs"`
 	ExcludedItems                []string            `json:"excluded_items,omitempty"`
@@ -744,9 +761,12 @@ type OptimizationPayload struct {
 	// LoadTroveInventory). Empty/absent means unrestricted — this is an
 	// opt-in filter, not a standing mode, so nobody who hasn't loaded a
 	// Trove export gets an accidentally-empty item pool.
-	OwnedItemNames []string          `json:"owned_item_names,omitempty"`
-	RaidItemLimit  int               `json:"raid_item_limit"`
-	IsDinoArtifact bool              `json:"is_dino_artifact"`
+	OwnedItemNames    []string          `json:"owned_item_names,omitempty"`
+	RaidItemLimit     int               `json:"raid_item_limit"`
+	RareItemLimit     *int              `json:"rare_item_limit,omitempty"`
+	RaidAugmentPolicy string            `json:"raid_augment_policy,omitempty"`
+	RareAugmentPolicy string            `json:"rare_augment_policy,omitempty"`
+	IsDinoArtifact    bool              `json:"is_dino_artifact"`
 	OutputFilename string            `json:"output_filename"`
 	PreEquipped    map[string]string `json:"pre_equipped"`
 	// Keyed by slot -> augment color/type -> augment name (e.g. {"Weapon1": {"Green": "..."}}).
@@ -789,8 +809,12 @@ type OptimizationPayload struct {
 	RaidItemPenalty      float64         `json:"raid_item_penalty,omitempty"`
 	EnableSetAugments    bool            `json:"enable_set_augments,omitempty"`
 	EnableInlineAugments bool            `json:"enable_inline_augments,omitempty"`
-	PreventAugmentMLBump bool            `json:"prevent_augment_ml_bump,omitempty"`
-	BaselineBonuses      []BaselineBonus `json:"baseline_bonuses,omitempty"`
+	PreventAugmentMLBump     bool                   `json:"prevent_augment_ml_bump,omitempty"`
+	BaselineBonuses          []BaselineBonus        `json:"baseline_bonuses,omitempty"`
+	BonusEquivalenceRules    []BonusEquivalenceRule `json:"bonus_equivalence_rules,omitempty"`
+	TierSlacks               map[int]float64        `json:"tier_slacks,omitempty"`
+	ReservedAugmentSlots     map[string]int         `json:"reserved_augment_slots,omitempty"`
+	EnableCrossSlotAugRepack *bool                  `json:"enable_cross_slot_aug_repack,omitempty"`
 }
 
 // SwapSetPayload runs bounded slot swaps starting from an existing gearset.
@@ -835,6 +859,8 @@ type LadderFarmingItem struct {
 	ML         int     `json:"ml"`
 	Pack       *string `json:"pack,omitempty"`
 	IsRaid     bool    `json:"isRaid"`
+	IsRare     bool    `json:"isRare,omitempty"`
+	RareSource string  `json:"rareSource,omitempty"`
 	FirstLevel int     `json:"firstLevel"`
 	LastLevel  int     `json:"lastLevel"`
 	Levels     []int   `json:"levels"`
@@ -891,9 +917,11 @@ type AlternativeItem struct {
 	Rank     int    `json:"rank"`
 	ItemName string `json:"itemName"`
 	Slot     string `json:"slot"`
-	ML       int    `json:"ml"`
-	IsRaid   bool   `json:"isRaid"`
-	IsMinor  bool   `json:"isMinor"`
+	ML         int    `json:"ml"`
+	IsRaid     bool   `json:"isRaid"`
+	IsRare     bool   `json:"isRare,omitempty"`
+	RareSource string `json:"rareSource,omitempty"`
+	IsMinor    bool   `json:"isMinor"`
 	// TierScores ("1".."5") is the AUTHORITATIVE ranking vector; compare
 	// candidates lexicographically on it. Only populated tiers appear.
 	TierScores map[string]float64 `json:"tierScores"`
@@ -901,10 +929,13 @@ type AlternativeItem struct {
 	// (10000*G1 + 1000*G2 + 100*G3 + 10*G4 + G5). It is display sugar ONLY and
 	// is NOT authoritative: it preserves the lexicographic order only when the
 	// higher-tier gap exceeds ~0.333. Sort by Rank, compare via TierScores.
-	ObjectiveScore float64             `json:"objectiveScore"`
-	StatDeltas     map[string]float64  `json:"statDeltas"` // vs. baseline, per priority stat
-	Augments       []AugmentAssignment `json:"augments"`
-	Filigrees      map[string][]string `json:"filigrees"` // "weapon" / "artifact"
+	ObjectiveScore    float64                        `json:"objectiveScore"`
+	StatDeltas        map[string]float64             `json:"statDeltas"` // vs. baseline, per priority stat
+	Augments          []AugmentAssignment    `json:"augments"`
+	// map[string]interface{} instead of map[string][]AugmentAssignment because Wails
+	// generates invalid TypeScript for map-of-slice-of-struct.
+	RelocatedAugments map[string]interface{} `json:"relocatedAugments,omitempty"`
+	Filigrees         map[string][]string    `json:"filigrees"` // "weapon" / "artifact"
 }
 
 // AlternativesResult is what GetSlotAlternatives hands back to the UI.
@@ -949,7 +980,9 @@ type ResultPayload struct {
 	TimeTaken     float64                `json:"timeTaken"`
 	GearSet       map[string]interface{} `json:"gearSet"`
 	RealizedStats map[string]interface{} `json:"realizedStats,omitempty"`
-	ActiveSets    []string               `json:"activeSets,omitempty"`
+	ActiveSets           []string               `json:"activeSets,omitempty"`
+	EquivalentSetMembers map[string][]string    `json:"equivalentSetMembers,omitempty"`
+	FreeAugmentSlots     map[string]int         `json:"freeAugmentSlots,omitempty"`
 	Filigrees     map[string][]string    `json:"filigrees,omitempty"`
 	AllEffects    map[string]interface{} `json:"allEffects,omitempty"`
 
@@ -2156,8 +2189,10 @@ type StatSearchEntry struct {
 	// Set by name searches only, which return one row per matching SOURCE
 	// rather than one per matching buff: BonusType/Value have no meaning
 	// there, so what the thing actually grants is summarised here instead.
-	Stats  []string `json:"stats,omitempty"`
-	IsRaid bool     `json:"isRaid,omitempty"`
+	Stats      []string `json:"stats,omitempty"`
+	IsRaid     bool     `json:"isRaid,omitempty"`
+	IsRare     bool     `json:"isRare,omitempty"`
+	RareSource string   `json:"rareSource,omitempty"`
 }
 
 type StatSearchResult struct {
@@ -2304,6 +2339,8 @@ func (a *App) searchItemsByName(query string, minLevel, maxLevel int, slot strin
 			Slots:      slots,
 			Stats:      summariseBuffs(item.Buffs),
 			IsRaid:     item.IsRaid,
+			IsRare:     item.IsRare,
+			RareSource: item.RareSource,
 		}
 		if item.AdventurePack != "" {
 			pack := item.AdventurePack

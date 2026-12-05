@@ -90,14 +90,37 @@
   function removeBonus(idx: number) {
     emitUpdate(bonuses.filter((_, i) => i !== idx));
   }
+
+  function addQuickExample(stat: string, bonus_type: string, value: number, source: string) {
+    const entry = mainModels.BaselineBonus.createFrom({ stat, bonus_type, value, source });
+    emitUpdate([...bonuses, entry]);
+  }
 </script>
 
 <div class="space-y-3">
   <p class="text-[11px] text-muted-foreground">
-    Account for bonuses your character already gets from Past Lives, Reaper trees, Enhancements,
-    or Filigrees so non-stacking gear bonuses avoid wasted headroom and totals match both
-    optimization and recalculation.
+    List bonuses your character already gets outside of gear (e.g. Insightful Deadly from Battle Trance,
+    Reaper Dodge, or Past Lives) so the builder won't waste gear slots duplicating bonuses that don't stack.
   </p>
+
+  <div class="flex flex-wrap items-center gap-1.5 text-[10px]">
+    <span class="text-steel">Quick examples:</span>
+    <button
+      type="button"
+      onclick={() => addQuickExample('deadly', 'Insightful', 15, 'Battle Trance')}
+      class="px-2 py-0.5 rounded border border-carved text-vellum/90 hover:border-gold hover:text-gold transition-colors"
+    >+15 Insightful Deadly (Trance)</button>
+    <button
+      type="button"
+      onclick={() => addQuickExample('dodge', 'Enhancement', 3, 'Reaper Tree')}
+      class="px-2 py-0.5 rounded border border-carved text-vellum/90 hover:border-gold hover:text-gold transition-colors"
+    >+3 Dodge (Reaper)</button>
+    <button
+      type="button"
+      onclick={() => addQuickExample('prr', 'Stacking', 36, 'Past Lives')}
+      class="px-2 py-0.5 rounded border border-carved text-vellum/90 hover:border-gold hover:text-gold transition-colors"
+    >+36 PRR (Past Lives)</button>
+  </div>
 
   <div class="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
     <div class="sm:col-span-4 space-y-1">

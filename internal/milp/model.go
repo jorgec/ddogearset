@@ -411,6 +411,16 @@ func BuildModel(opts CreateModelOptions) (*Model, error) {
 		usefulColors["Sun"] = true
 		usefulColors["Moon"] = true
 	}
+	for resColor, cnt := range opts.ReservedAugmentSlots {
+		if cnt <= 0 {
+			continue
+		}
+		for _, c := range activeColors {
+			if rules.AugmentFitsSlot([]string{resColor}, c, "Reserved "+resColor) {
+				usefulColors[c] = true
+			}
+		}
+	}
 	if opts.EnableSetAugments {
 		for _, aug := range augments {
 			if len(aug.Sets) > 0 {
@@ -1423,7 +1433,9 @@ func BuildModel(opts CreateModelOptions) (*Model, error) {
 		b.AddEQ(ex, 1)
 	}
 
-	// Raid item limit
+	// Raid item limit (includes raid items AND raid augments such as Soulforge
+	// and Lamordia raid-memento augments, unless RaidAugmentPolicy == "allow"
+	// explicitly overrides it)
 	if opts.RaidItemLimit != nil && *opts.RaidItemLimit >= 0 {
 		var raidEx LinExpr
 		hasRaid := false
@@ -1441,12 +1453,58 @@ func BuildModel(opts CreateModelOptions) (*Model, error) {
 				lockedRaid++
 			}
 		}
+		if opts.RaidAugmentPolicy != "allow" {
+			for augIdx, uCol := range u {
+				if augments[augIdx].IsRaid || augments[augIdx].RareSource == "raid_memento" {
+					raidEx.AddTerm(uCol, 1)
+					hasRaid = true
+				}
+			}
+			for augIdx, qCol := range qAug {
+				if augments[augIdx].IsRaid || augments[augIdx].RareSource == "raid_memento" {
+					raidEx.AddTerm(qCol, 1)
+					hasRaid = true
+				}
+			}
+			for augIdx, cnt := range lockedAugCounts {
+				if augments[augIdx].IsRaid || augments[augIdx].RareSource == "raid_memento" {
+					lockedRaid += cnt
+				}
+			}
+		}
 		if hasRaid {
 			lim := *opts.RaidItemLimit
 			if lockedRaid > lim {
 				lim = lockedRaid
 			}
 			b.AddLE(raidEx, float64(lim))
+		}
+	}
+
+	// Rare item limit (optional cap from Advanced Tuning)
+	if opts.RareItemLimit != nil && *opts.RareItemLimit >= 0 {
+		var rareEx LinExpr
+		hasRare := false
+		for _, i := range sortedItemIndices {
+			if items[i].IsRare {
+				for _, k := range xByItem[i] {
+					rareEx.AddTerm(x[k], 1)
+					hasRare = true
+				}
+			}
+		}
+		lockedRare := 0
+		for xk := range lockedVars {
+			if items[xk.ItemIdx].IsRare {
+				lockedRare++
+			}
+		}
+		if hasRare {
+			lim := *opts.RareItemLimit
+			if lockedRare > lim {
+				lim = lockedRare
+			}
+			b.AddLE(rareEx, float64(lim))
 		}
 	}
 
@@ -1496,6 +1554,44 @@ func BuildModel(opts CreateModelOptions) (*Model, error) {
 	demandTerms := make(map[colMLKey][]int)
 	for k, lst := range supDemandTerms {
 		demandTerms[k] = append(demandTerms[k], lst...)
+	}
+	demandConst := make(map[colMLKey]float64)
+
+	if len(opts.ReservedAugmentSlots) > 0 {
+		resColors := make([]string, 0, len(opts.ReservedAugmentSlots))
+		for c, cnt := range opts.ReservedAugmentSlots {
+			if cnt > 0 {
+				resColors = append(resColors, c)
+			}
+		}
+		sort.Strings(resColors)
+		for _, rc := range resColors {
+			cnt := float64(opts.ReservedAugmentSlots[rc])
+			var targetNodes []colMLKey
+			for _, c := range activeColors {
+				if rules.AugmentFitsSlot([]string{rc}, c, "Reserved "+rc) {
+					for _, mlN := range mlNodes {
+						targetNodes = append(targetNodes, colMLKey{color: c, ml: mlN})
+					}
+				}
+			}
+			if len(targetNodes) == 0 {
+				var impossible LinExpr
+				b.AddGE(impossible, cnt)
+				continue
+			}
+			if len(targetNodes) == 1 {
+				demandConst[targetNodes[0]] += cnt
+			} else {
+				var flowEx LinExpr
+				for _, tn := range targetNodes {
+					rCol := b.AddCont(0, highsInf())
+					flowEx.AddTerm(rCol, 1)
+					demandTerms[tn] = append(demandTerms[tn], rCol)
+				}
+				b.AddEQ(flowEx, cnt)
+			}
+		}
 	}
 
 	sigKeys := make([]augSigKey, 0, len(augsBySig))
@@ -1564,10 +1660,12 @@ func BuildModel(opts CreateModelOptions) (*Model, error) {
 		for _, mlN := range mlNodes {
 			k := colMLKey{color: c, ml: mlN}
 			dCols := demandTerms[k]
-			if len(dCols) == 0 {
+			dConst := demandConst[k]
+			if len(dCols) == 0 && dConst == 0 {
 				continue
 			}
 			var ex LinExpr
+			ex.Const = dConst
 			for _, dc := range dCols {
 				ex.AddTerm(dc, 1)
 			}
@@ -1599,7 +1697,20 @@ func BuildModel(opts CreateModelOptions) (*Model, error) {
 		for _, col := range fw {
 			fwEx.AddTerm(col, 1)
 		}
-		b.AddLE(fwEx, MaxWeaponFiligrees)
+		weaponCap := MaxWeaponFiligrees
+		if opts.WeaponSlots != nil {
+			ws := *opts.WeaponSlots
+			if ws < 0 {
+				ws = 0
+			}
+			if ws < weaponCap {
+				weaponCap = ws
+			}
+		}
+		if pfFils != nil && len(pfFils["weapon"]) > weaponCap {
+			weaponCap = len(pfFils["weapon"])
+		}
+		b.AddLE(fwEx, float64(weaponCap))
 
 		lockedArtCount := 0
 		if pfFils != nil {
@@ -1797,6 +1908,41 @@ func BuildModel(opts CreateModelOptions) (*Model, error) {
 	zConst := make(map[StatBTKey]float64)
 	dVars := make(map[StatBTKey][]BucketEntry)
 	dnVars := make(map[StatBTKey][]BucketEntry)
+	zEffExpr := make(map[StatBTKey]LinExpr)
+	zNofilEffExpr := make(map[StatBTKey]LinExpr)
+	var equivTieBonus LinExpr
+
+	equivByStatBT := make(map[StatBTKey][]rules.BonusEquivalenceRule)
+	for _, r := range opts.BonusEquivalenceRules {
+		stL := strings.ToLower(strings.TrimSpace(r.Stat))
+		btC := rules.NormBonus(r.BonusType)
+		if stL == "" || btC == "" || r.MaxVal <= r.MinVal {
+			continue
+		}
+		ek := StatBTKey{Stat: stL, BonusType: btC}
+		equivByStatBT[ek] = append(equivByStatBT[ek], r)
+	}
+	applyEquivToBuckets := func(buckets []BucketEntry, ek StatBTKey) (LinExpr, bool, float64) {
+		rList := equivByStatBT[ek]
+		if len(rList) == 0 {
+			return LinExpr{}, false, 0
+		}
+		var ex LinExpr
+		maxTarget := 0.0
+		for _, be := range buckets {
+			eff := be.Val
+			for _, r := range rList {
+				if be.Val >= r.MinVal-1e-9 && be.Val <= r.MaxVal+1e-9 && r.MaxVal > eff {
+					eff = r.MaxVal
+				}
+				if r.MaxVal > maxTarget {
+					maxTarget = r.MaxVal
+				}
+			}
+			ex.AddTerm(be.DCol, eff)
+		}
+		return ex, true, maxTarget
+	}
 
 	for _, k := range allStatBTKeys {
 		srclist := sources[k]
@@ -1827,6 +1973,12 @@ func BuildModel(opts CreateModelOptions) (*Model, error) {
 			eq.AddTerm(zCol, 1)
 			eq.AddExpr(deltas, -1)
 			b.AddEQ(eq, 0)
+			if effEx, hasEq, maxT := applyEquivToBuckets(entryList, StatBTKey{Stat: strings.ToLower(k.Stat), BonusType: k.BonusType}); hasEq {
+				zEffExpr[k] = effEx
+				if maxT > 0 {
+					equivTieBonus.AddTerm(zCol, 1e-4/maxT)
+				}
+			}
 		}
 
 		t, hasT := tierOf[k.Stat]
@@ -1839,6 +1991,9 @@ func BuildModel(opts CreateModelOptions) (*Model, error) {
 		}
 		if !hasT || t < 2 || !hasFil {
 			zNofil[k] = zCol
+			if effEx, ok := zEffExpr[k]; ok {
+				zNofilEffExpr[k] = effEx
+			}
 			continue
 		}
 		var sub []SourceEntry
@@ -1866,6 +2021,9 @@ func BuildModel(opts CreateModelOptions) (*Model, error) {
 			eq.AddTerm(znCol, 1)
 			eq.AddExpr(dnDeltas, -1)
 			b.AddEQ(eq, 0)
+			if effEx, hasEq, _ := applyEquivToBuckets(dnList, StatBTKey{Stat: strings.ToLower(k.Stat), BonusType: k.BonusType}); hasEq {
+				zNofilEffExpr[k] = effEx
+			}
 		}
 		zNofil[k] = znCol
 	}
@@ -1875,8 +2033,14 @@ func BuildModel(opts CreateModelOptions) (*Model, error) {
 		byStat[k.Stat] = append(byStat[k.Stat], k.BonusType)
 	}
 
-	// n_s normalized attainment
+	// n_s normalized attainment (and per_point raw attainment + even-parity support)
 	n := make(map[string]int)
+	zGainCols := make(map[string]int)
+	perPointTiers := make(map[int]bool)
+	perPointTierUB := make(map[int]float64)
+	statExprs := make(map[string]LinExpr)
+	toleranceByStat := make(map[string]float64)
+	var parityTieBonus LinExpr
 	upperBounds := make(map[string]float64)
 	headroom := make(map[string]float64)
 	for _, e := range usableEntries {
@@ -1884,39 +2048,119 @@ func BuildModel(opts CreateModelOptions) (*Model, error) {
 		if _, exists := n[stat]; exists {
 			continue
 		}
+		if e.WeightUnit == "per_point" {
+			perPointTiers[e.Tier] = true
+		}
+		if e.Tolerance != nil && *e.Tolerance > 0 {
+			toleranceByStat[stat] = *e.Tolerance
+		}
+
 		tier := e.Tier
 		srcMap := zNofil
+		effMap := zNofilEffExpr
 		ub := ubNofil[stat]
 		if ub == 0 {
 			ub = UBFloor
 		}
 		if tier == 1 {
 			srcMap = z
+			effMap = zEffExpr
 			ub = ubAll[stat]
 		}
 		var totalEx LinExpr
+		var trueTotalEx LinExpr
 		for _, bt := range byStat[stat] {
-			if zc, ok := srcMap[StatBTKey{Stat: stat, BonusType: bt}]; ok {
+			sk := StatBTKey{Stat: stat, BonusType: bt}
+			if effEx, hasEff := effMap[sk]; hasEff {
+				totalEx.AddExpr(effEx, 1)
+			} else if zc, ok := srcMap[sk]; ok {
 				totalEx.AddTerm(zc, 1)
 			}
+			if zc, ok := z[sk]; ok {
+				trueTotalEx.AddTerm(zc, 1)
+			}
 		}
+		statExprs[stat] = trueTotalEx
 		bTot := baselineTotals[stat]
 		hr := math.Max(0.0, ub-bTot)
 
+		// Optional even-parity transformation: rewards complete +2 modifier steps.
+		effTotalEx := totalEx
+		effBTot := bTot
+		effUB := ub
+		effHR := hr
+		if e.Parity == "even" {
+			baseScore := 0.0
+			if e.BaseScore != nil {
+				baseScore = float64(*e.BaseScore)
+			}
+			cappedEx := totalEx
+			if e.Cap != nil {
+				capCol := b.AddCont(0, *e.Cap)
+				var capLe LinExpr
+				capLe.AddTerm(capCol, 1)
+				capLe.AddExpr(totalEx, -1)
+				b.AddLE(capLe, 0)
+				cappedEx = LinExpr{Terms: []Term{{Col: capCol, Coeff: 1}}}
+			}
+			maxM := math.Floor((baseScore + ub) / 2.0)
+			mCol := b.AddInt(0, maxM)
+			var parLe LinExpr
+			parLe.AddTerm(mCol, 2.0)
+			parLe.AddExpr(cappedEx, -1)
+			b.AddLE(parLe, baseScore)
+
+			basePairs := math.Floor(baseScore / 2.0)
+			var parGainEx LinExpr
+			parGainEx.AddTerm(mCol, 2.0)
+			parGainEx.Const = -2.0 * basePairs
+			effTotalEx = parGainEx
+
+			effBTot = 2.0*math.Floor((baseScore+bTot)/2.0) - 2.0*basePairs
+			effUB = 2.0*math.Floor((baseScore+ub)/2.0) - 2.0*basePairs
+			effHR = math.Max(0.0, effUB-effBTot)
+
+			parityTieBonus.AddExpr(trueTotalEx, 1e-5)
+		}
+
+		if perPointTiers[tier] {
+			gCol := b.AddCont(0, math.Max(0.0, effHR))
+			if effHR > 1e-9 {
+				var eq LinExpr
+				eq.AddTerm(gCol, 1)
+				eq.AddExpr(effTotalEx, -1)
+				b.AddLE(eq, -effBTot)
+			} else {
+				var eq LinExpr
+				eq.AddTerm(gCol, 1)
+				b.AddEQ(eq, 0)
+			}
+			zGainCols[stat] = gCol
+			if w, ok := weights[tier][stat]; ok {
+				perPointTierUB[tier] += w * math.Max(0.0, effHR)
+			}
+		}
+
 		nCol := b.AddCont(0, 1.0)
-		if bTot <= 0.0 {
+		if effBTot <= 0.0 {
+			if effUB <= 0.0 {
+				var eq LinExpr
+				eq.AddTerm(nCol, 1)
+				b.AddEQ(eq, 0)
+			} else {
+				var eq LinExpr
+				eq.AddTerm(nCol, effUB)
+				eq.AddExpr(effTotalEx, -1)
+				b.AddLE(eq, 0)
+			}
+		} else if effHR > 1e-9 {
 			var eq LinExpr
-			eq.AddTerm(nCol, ub)
-			eq.AddExpr(totalEx, -1)
-			b.AddLE(eq, 0)
-		} else if hr > 1e-9 {
-			var eq LinExpr
-			eq.AddTerm(nCol, hr)
-			eq.AddExpr(totalEx, -1)
-			b.AddLE(eq, -bTot)
+			eq.AddTerm(nCol, effHR)
+			eq.AddExpr(effTotalEx, -1)
+			b.AddLE(eq, -effBTot)
 		} else {
 			val := 0.0
-			if ub > 0 && bTot >= ub-1e-6 {
+			if effUB > 0 && effBTot >= effUB-1e-6 {
 				val = 1.0
 			}
 			var eq LinExpr
@@ -2031,11 +2275,15 @@ func BuildModel(opts CreateModelOptions) (*Model, error) {
 		wSum := 0.0
 		for s, w := range tw {
 			wSum += w
-			if nc, ok := n[s]; ok {
+			if perPointTiers[tier] {
+				if gc, ok := zGainCols[s]; ok {
+					gEx.AddTerm(gc, w)
+				}
+			} else if nc, ok := n[s]; ok {
 				gEx.AddTerm(nc, w)
 			}
 		}
-		if tier == 4 {
+		if tier == 4 && !perPointTiers[tier] {
 			breadthScale := 1.0 + wSum
 			for s := range tw {
 				if pc, ok := present[s]; ok {
@@ -2193,6 +2441,20 @@ func BuildModel(opts CreateModelOptions) (*Model, error) {
 				}
 			}
 		}
+	} else if opts.GearPreference == "augment_flexibility" {
+		for _, i := range sortedItemIndices {
+			if augCnt := len(items[i].Augments); augCnt > 0 {
+				for _, k := range xByItem[i] {
+					prefBonus.AddTerm(x[k], EpsSunMoonPref*float64(augCnt))
+				}
+			}
+		}
+		for _, col := range u {
+			prefBonus.AddTerm(col, -EpsSunMoonPref)
+		}
+		for _, col := range qAug {
+			prefBonus.AddTerm(col, -EpsSunMoonPref)
+		}
 	}
 	for _, col := range cfCols {
 		prefBonus.AddTerm(col, EpsCarryForward)
@@ -2219,6 +2481,13 @@ func BuildModel(opts CreateModelOptions) (*Model, error) {
 		CompatAugSets:        compatAugSets,
 		LockedItemColorUsed:  lockedItemColorUsed,
 		PinnedInlineChoices:  pinnedInlineChoices,
+		EquivTieBonus:        equivTieBonus,
+		ParityTieBonus:       parityTieBonus,
+		PerPointTiers:        perPointTiers,
+		PerPointTierUB:       perPointTierUB,
+		TierSlacks:           opts.TierSlacks,
+		StatExprs:            statExprs,
+		ToleranceByStat:      toleranceByStat,
 	}, nil
 }
 

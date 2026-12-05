@@ -203,6 +203,8 @@ def transform(corpus: Corpus, registry: Registry, *, built_at: str,
             "armor_type": it.armor_type,
             "is_minor_artifact": it.minor,
             "is_raid": it.is_raid,
+            "is_rare": it.is_rare,
+            "rare_source": it.rare_source,
             "craftable_family": it.craftable_family,
             "drop_location": it.drop_location,
             "raw_xml": it.raw_xml,
@@ -250,7 +252,9 @@ def transform(corpus: Corpus, registry: Registry, *, built_at: str,
         r.sources.append({"uuid": src.entity_uuid, "kind": "augment", "name": aug.name})
         r.augments.append({
             "uuid": src.entity_uuid, "name": aug.name, "colour": aug.type,
-            "min_level": aug.min_level, "raw_xml": aug.raw_xml})
+            "min_level": aug.min_level, "is_rare": aug.is_rare,
+            "is_raid": aug.is_raid, "rare_source": aug.rare_source,
+            "raw_xml": aug.raw_xml})
         emit_effects(src.entity_uuid, aug.buffs)
 
     # --- filigrees ---------------------------------------------------------
